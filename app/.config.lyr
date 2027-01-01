@@ -1,0 +1,25 @@
+let env.std.build.(binary, external, full, package)
+
+let crystal := external (package := "zairyo", name := "crystal")
+
+let optics  := external (package := "zairyo", name := "optics")
+
+let pressure := external (package := "zairyo", name := "pressure")
+
+let problem := external (package := "zairyo", name := "problem")
+
+let raman   := external (package := "zairyo", name := "raman")
+
+let tem     := external (package := "zairyo", name := "tem")
+
+let xrd     := external (package := "zairyo", name := "xrd")
+
+let {pub} app := package (
+  targets := [
+    binary (
+      name := "main",
+      deps := [crystal, optics, pressure, problem, raman, tem, xrd],
+    ),
+  ],
+  dialect := full,
+)

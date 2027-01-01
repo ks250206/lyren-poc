@@ -1,0 +1,151 @@
+// zairyo.optics: optical spectroscopy — photon energy/wavelength conversion,
+// Kubelka-Munk transform, Tauc band-gap fitting, Beer-Lambert absorbance, and
+// complex dielectric function.
+let env.core.(
+  array.(slice, vec),
+  bool.(false, true),
+  effect.(fail, state),
+  failure.(oom),
+  mem.(alloc, arena, mut, ref),
+  num.(f64, u32),
+  result.(err, ok, result),
+)
+let env.package.(
+  constants.(elementary_charge_e, is_finite, ln10, planck_h, speed_of_light_c),
+  problem.(degenerate_fit, invalid_input, length_mismatch, overflow, problem, too_few_points),
+  regression.(fit_line, line),
+)
+let env.std.(math, num.complex, num.complex.(complex))
+
+let {pub} transition := (
+  | direct
+  | indirect
+  | direct_forbidden
+  | indirect_forbidden
+)
+
+let {pub} tauc_fit := (
+  gap_ev : f64,
+  kind   : transition,
+  fit    : line,
+)
+
+let scratch := arena 4294967295
+
+// Vacuum wavelength in nm of a photon energy in eV.
+let {pub} ev_to_wavelength_nm : f64 -> result f64 problem :=
+  | ev -> (
+    let wl := planck_h * speed_of_light_c / (elementary_charge_e * 1.0e-9) / ev;
+    match (0.0 < ev) ∧ (0.0 < wl) ∧ is_finite wl with
+      | true  -> ok wl
+      | false -> err invalid_input
+  )
+
+// Convert vacuum wavelength in meters to photon energy in eV using SI defining constants.
+let {pub} photon_ev : f64 -> result f64 problem :=
+  | wavelength_m -> match is_finite wavelength_m ∧ 0.0 < wavelength_m with
+    | false -> err invalid_input
+    | true  -> (
+      let ev := planck_h * speed_of_light_c / (wavelength_m * elementary_charge_e);
+      match is_finite ev ∧ 0.0 < ev with
+        | true  -> ok ev
+        | false -> err invalid_input
+    )
+
+// Convert vacuum wavelength in nm to photon energy in eV.
+let {pub} wavelength_nm_to_ev : f64 -> result f64 problem :=
+  | nm -> photon_ev (nm * 1.0e-9)
+
+// Compute Kubelka-Munk F(R) = (1 - R)^2 / (2R) for diffuse reflectance R in (0, 1].
+let {pub} kubelka_munk : f64 -> result f64 problem :=
+  | r -> match (0.0 < r) ∧ (r ≤ 1.0) with
+    | false -> err invalid_input
+    | true  -> (
+      let loss := 1.0 - r;
+      let f := loss * loss / (2.0 * r);
+      match is_finite f with
+        | true  -> ok f
+        | false -> err overflow
+    )
+
+let transform_tauc : f64 -> transition -> f64 :=
+  | v kind -> match kind with
+    | direct             -> v * v
+    | indirect           -> math.sqrt v
+    | direct_forbidden   -> v |> math.power (2.0 / 3.0)
+    | indirect_forbidden -> v |> math.power (1.0 / 3.0)
+
+// Tauc plot linear fit on the selected linear region of the absorption edge.
+let {pub} tauc :
+  ref (slice f64) -> ref (slice f64) -> transition -> result tauc_fit problem / alloc, fail oom :=
+  | energy_ev alpha kind when slice.len energy_ev = slice.len alpha ∧ 3 ≤ slice.len alpha -> (
+    let ys := mut (vec.empty_in scratch ());
+    match fill_tauc 0 energy_ev alpha kind ys with
+      | err e -> err e
+      | ok () -> finish_tauc energy_ev (vec.view ys) kind
+  )
+  | energy_ev alpha _ when slice.len energy_ev < slice.len alpha ∨ slice.len alpha < slice.len energy_ev ->
+    err length_mismatch
+  | _ _ _ -> err too_few_points
+
+let finish_tauc :
+  ref (slice f64) -> ref (slice f64) -> transition -> result tauc_fit problem :=
+  | energy_ev ys kind -> match fit_line energy_ev ys with
+    | err e  -> err e
+    | ok fit -> match 0.0 < fit.slope with
+      | false -> err degenerate_fit
+      | true  -> (
+        let gap := (0.0 - fit.intercept) / fit.slope;
+        match is_finite gap ∧ 0.0 < gap with
+          | false -> err degenerate_fit
+          | true  -> ok (tauc_fit (gap_ev := gap, kind := kind, fit := fit))
+      )
+
+let fill_tauc :
+  u32 -> ref (slice f64) -> ref (slice f64) -> transition -> mut {r} (vec f64) ->
+    result () problem / alloc, fail oom, state r :=
+  | i energy alpha kind ys when i < slice.len energy ∧ i < slice.len alpha -> (
+    let e := energy[i];
+    let a := alpha[i];
+    match (0.0 < e) ∧ (0.0 ≤ a) ∧ is_finite e ∧ is_finite a with
+      | false -> err invalid_input
+      | true  -> (
+        push_f64 (transform_tauc (e * a) kind) ys;
+        fill_tauc (i + 1) energy alpha kind ys
+      )
+  )
+  | _ _ _ _ _ -> ok ()
+
+let push_f64 : f64 -> mut {r} (vec f64) -> () / alloc, fail oom, state r :=
+  | v xs -> match vec.push v xs with
+    | ok _  -> ()
+    | err _ -> fail (oom ())
+
+// Convert transmittance T > 0 to absorbance A = -log10(T).
+let {pub} transmittance_to_absorbance : f64 -> result f64 problem :=
+  | t -> match 0.0 < t ∧ is_finite t with
+    | false -> err invalid_input
+    | true  -> (
+      let a := (0.0 - math.log t) / ln10;
+      match is_finite a with
+        | true  -> ok a
+        | false -> err overflow
+    )
+
+// Convert decadic absorbance and thickness (cm) to absorption coefficient alpha (cm^-1).
+let {pub} absorption_coeff_cm1 : f64 -> f64 -> result f64 problem :=
+  | absorbance thickness_cm -> match is_finite thickness_cm ∧ 0.0 < thickness_cm ∧ is_finite absorbance with
+    | false -> err invalid_input
+    | true  -> (
+      let alpha := ln10 * absorbance / thickness_cm;
+      match is_finite alpha with
+        | true  -> ok alpha
+        | false -> err overflow
+    )
+
+// Complex dielectric function epsilon = (n + i*k)^2.
+let {pub} nk_to_epsilon : f64 -> f64 -> complex :=
+  | n k -> (
+    let z := complex.of n k;
+    z |> complex.times z
+  )

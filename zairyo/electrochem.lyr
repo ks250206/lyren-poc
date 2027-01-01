@@ -1,0 +1,132 @@
+// zairyo.electrochem: electrocatalysis & polarization — Tafel analysis,
+// RHE potential conversion, and iR-drop compensation.
+let env.core.(
+  array.(slice, vec),
+  bool.(bool, false, true),
+  effect.(fail, state),
+  failure.(oom),
+  mem.(alloc, arena, mut, ref),
+  num.(f64, u32),
+  result.(err, ok, result),
+)
+let env.package.(
+  constants.(abs_f64, eq_f64, faraday_f, gas_constant_r, is_finite, ln10),
+  problem.(degenerate_fit, invalid_input, length_mismatch, problem, too_few_points),
+  regression.(fit_line, line),
+)
+let env.std.math
+
+let {pub} tafel_fit := (
+  slope_mv_dec    : f64,
+  exchange_ma_cm2 : f64,
+  fit             : line,
+)
+
+let scratch := arena 4294967295
+
+// Fit signed overpotential (V) against log10(|j|) on a single nonzero current branch
+// (current density in mA/cm^2).
+let {pub} tafel :
+  ref (slice f64) -> ref (slice f64) -> result tafel_fit problem / alloc, fail oom :=
+  | eta currents when slice.len eta = slice.len currents ∧ 2 ≤ slice.len currents -> (
+    let positive := 0.0 < currents[0];
+    let log_j := mut (vec.empty_in scratch ());
+    match fill_log_j 0 positive currents log_j with
+      | err e -> err e
+      | ok () -> finish_tafel (vec.view log_j) eta
+  )
+  | eta currents when slice.len eta < slice.len currents ∨ slice.len currents < slice.len eta ->
+    err length_mismatch
+  | _ _ -> err too_few_points
+
+let finish_tafel : ref (slice f64) -> ref (slice f64) -> result tafel_fit problem :=
+  | log_j eta -> match fit_line log_j eta with
+    | err e  -> err e
+    | ok fit -> match eq_f64 fit.slope 0.0 with
+      | true  -> err degenerate_fit
+      | false -> (
+        let exchange := math.exp ((0.0 - fit.intercept) / fit.slope * ln10);
+        let slope_mv := 1000.0 * fit.slope;
+        match is_finite exchange ∧ 0.0 < exchange ∧ is_finite slope_mv with
+          | false -> err degenerate_fit
+          | true  -> ok (tafel_fit (
+            slope_mv_dec    := slope_mv,
+            exchange_ma_cm2 := exchange,
+            fit             := fit
+          ))
+      )
+
+let fill_log_j :
+  u32 -> bool -> ref (slice f64) -> mut {r} (vec f64) ->
+    result () problem / alloc, fail oom, state r :=
+  | i positive currents out when i < slice.len currents -> (
+    let j := currents[i];
+    let same_sign := match positive with
+      | true  -> 0.0 < j
+      | false -> j < 0.0;
+    match is_finite j ∧ same_sign with
+      | false -> err invalid_input
+      | true  -> (
+        push_f64 (math.log (abs_f64 j) / ln10) out;
+        fill_log_j (i + 1) positive currents out
+      )
+  )
+  | _ _ _ _ -> ok ()
+
+let push_f64 : f64 -> mut {r} (vec f64) -> () / alloc, fail oom, state r :=
+  | v xs -> match vec.push v xs with
+    | ok _  -> ()
+    | err _ -> fail (oom ())
+
+// Convert measured electrode potential to Reversible Hydrogen Electrode (RHE) scale.
+let {pub} to_rhe : f64 -> f64 -> f64 -> f64 -> result f64 problem :=
+  | potential_v ref_vs_she_v ph temp_k -> (
+    let valid :=
+      is_finite potential_v
+        ∧ is_finite ref_vs_she_v
+        ∧ is_finite ph
+        ∧ is_finite temp_k
+        ∧ (0.0 < temp_k);
+    match valid with
+      | true  -> ok (potential_v + ref_vs_she_v + ln10 * gas_constant_r * temp_k * ph / faraday_f)
+      | false -> err invalid_input
+  )
+
+// Apply fractional iR drop compensation: E_corr = E - fraction * R * I.
+let {pub} ir_compensate :
+  ref (slice f64) -> ref (slice f64) -> f64 -> f64 ->
+    result (vec f64) problem / alloc, fail oom :=
+  | potential current_a r_ohm fraction when slice.len potential = slice.len current_a ∧ 2 ≤ slice.len potential -> (
+    let valid :=
+      is_finite r_ohm
+        ∧ (0.0 ≤ r_ohm)
+        ∧ is_finite fraction
+        ∧ (0.0 ≤ fraction)
+        ∧ (fraction ≤ 1.0);
+    match valid with
+      | false -> err invalid_input
+      | true  -> (
+        let out := mut (vec.empty_in scratch ());
+        match fill_ir 0 potential current_a (fraction * r_ohm) out with
+          | err e -> err e
+          | ok () -> ok out
+      )
+  )
+  | potential current_a _ _ when slice.len potential < slice.len current_a ∨ slice.len current_a < slice.len potential ->
+    err length_mismatch
+  | _ _ _ _ -> err too_few_points
+
+let fill_ir :
+  u32 -> ref (slice f64) -> ref (slice f64) -> f64 -> mut {r} (vec f64) ->
+    result () problem / alloc, fail oom, state r :=
+  | i e_arr i_arr factor out when i < slice.len e_arr ∧ i < slice.len i_arr -> (
+    let ev := e_arr[i];
+    let iv := i_arr[i];
+    match is_finite ev ∧ is_finite iv with
+      | false -> err invalid_input
+      | true  -> (
+        push_f64 (ev - factor * iv) out;
+        fill_ir (i + 1) e_arr i_arr factor out
+      )
+  )
+  | _ _ _ _ _ -> ok ()

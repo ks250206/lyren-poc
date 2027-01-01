@@ -1,0 +1,143 @@
+// zairyo.pressure: high-pressure optical gauges — ruby R1 fluorescence scales
+// (Shen 2020, Dewaele 2008, Mao 1986, Mao 1978), diamond anvil Raman edge scales
+// (Akahama 2006, Eremets 2023), and Ragan temperature shift of zero-pressure ruby R1.
+let env.core.(
+  bool.(false, true),
+  num.(f64),
+  result.(err, ok, result),
+)
+let env.package.(
+  constants.(is_finite),
+  problem.(invalid_input, outside_domain, problem),
+)
+let env.std.math
+
+// Ruby R1 fluorescence pressure scales (GPa, wavelengths in nm).
+let {pub} ruby := (
+  | ruby2020
+  | dewaele2008
+  | mao1986
+  | mao1978
+)
+
+// High-frequency diamond anvil Raman edge scales (GPa, wavenumbers in cm^-1).
+let {pub} diamond_edge := (
+  | akahama2006
+  | eremets2023
+)
+
+let lowest_gpa : f64 := 0.0 - 1.0
+
+let within : f64 -> f64 -> result f64 problem :=
+  | p limit -> match lowest_gpa ≤ p ∧ p ≤ limit * (1.0 + 1.0e-12) with
+    | true  -> ok p
+    | false -> err outside_domain
+
+let quadratic : f64 -> f64 -> f64 -> f64 :=
+  | a b d -> match 0.0 < 1.0 + 2.0 * b * d with
+    | true  -> a * d * (1.0 + b * d)
+    | false -> (0.0 - 0.25) * a / b
+
+let quad_root : f64 -> f64 -> f64 -> f64 :=
+  | a b p -> 2.0 * p / (a + math.sqrt (a * a + 4.0 * a * b * p))
+
+let fraction : f64 -> f64 -> result f64 problem :=
+  | value zero -> match (0.0 < value) ∧ is_finite value ∧ (0.0 < zero) ∧ is_finite zero with
+    | true  -> ok (value / zero - 1.0)
+    | false -> err invalid_input
+
+let power_pressure : f64 -> f64 -> f64 -> f64 :=
+  | a b d -> a / b * math.expm1 (b * math.log1p d)
+
+let power_shift : f64 -> f64 -> f64 -> f64 :=
+  | a b p -> math.expm1 (math.log1p (p * b / a) / b)
+
+// Highest pressure of each ruby calibration in GPa.
+let {pub} ruby_limit : ruby -> f64 :=
+  | ruby2020    -> 150.0
+  | dewaele2008 -> 200.0
+  | mao1986     -> 80.0
+  | mao1978     -> 100.0
+
+// Pressure in GPa from ruby R1 line (nm) and ambient reference zero_nm.
+let {pub} ruby_pressure : ruby -> f64 -> f64 -> result f64 problem :=
+  | scale line_nm zero_nm -> match fraction line_nm zero_nm with
+    | err e -> err e
+    | ok d  -> (
+      let p := match scale with
+        | ruby2020    -> quadratic 1870.0 5.63 d
+        | dewaele2008 -> power_pressure 1920.0 9.61 d
+        | mao1986     -> power_pressure 1904.0 7.665 d
+        | mao1978     -> power_pressure 1904.0 5.0 d;
+      within p (ruby_limit scale)
+    )
+
+// Ruby R1 wavelength in nm at pressure p (GPa) given zero_nm.
+let {pub} ruby_line : ruby -> f64 -> f64 -> result f64 problem :=
+  | scale p zero_nm -> match within p (ruby_limit scale) with
+    | err e -> err e
+    | ok vp -> match fraction zero_nm zero_nm with
+      | err e -> err e
+      | ok _  -> (
+        let d := match scale with
+          | ruby2020    -> quad_root 1870.0 5.63 vp
+          | dewaele2008 -> power_shift 1920.0 9.61 vp
+          | mao1986     -> power_shift 1904.0 7.665 vp
+          | mao1978     -> power_shift 1904.0 5.0 vp;
+        ok (zero_nm * (1.0 + d))
+      )
+
+// Highest pressure of each diamond Raman edge calibration in GPa.
+let {pub} diamond_limit : diamond_edge -> f64 :=
+  | akahama2006 -> 310.0
+  | eremets2023 -> 477.0
+
+// Pressure in GPa from diamond Raman edge (cm^-1) and unloaded reference zero.
+let {pub} diamond_pressure : diamond_edge -> f64 -> f64 -> result f64 problem :=
+  | scale edge zero -> match fraction edge zero with
+    | err e -> err e
+    | ok d  -> (
+      let p := match scale with
+        | akahama2006 -> quadratic 547.0 1.375 d
+        | eremets2023 -> quadratic 517.0 (764.0 / 517.0) d;
+      within p (diamond_limit scale)
+    )
+
+// Diamond Raman edge (cm^-1) at pressure p (GPa) given unloaded reference zero.
+let {pub} diamond_edge_at : diamond_edge -> f64 -> f64 -> result f64 problem :=
+  | scale p zero -> match within p (diamond_limit scale) with
+    | err e -> err e
+    | ok vp -> match fraction zero zero with
+      | err e -> err e
+      | ok _  -> (
+        let d := match scale with
+          | akahama2006 -> quad_root 547.0 1.375 vp
+          | eremets2023 -> quad_root 517.0 (764.0 / 517.0) vp;
+        ok (zero * (1.0 + d))
+      )
+
+// Ragan et al. (1992) zero-pressure ruby R1 wavenumber in cm^-1 between 15 K and 600 K.
+let ragan_cm1 : f64 -> f64 :=
+  | t -> 14423.0 + t * (4.49e-2 + t * ((0.0 - 4.81e-4) + t * 3.71e-7))
+
+// Ruby R1 line at zero pressure and temperature kelvin (15..600 K), shifted
+// from zero_nm measured at reference_kelvin (15..600 K).
+let {pub} ruby_at : f64 -> f64 -> f64 -> result f64 problem :=
+  | kelvin zero_nm ref_kelvin -> (
+    let valid_t :=
+      is_finite kelvin
+        ∧ (15.0 ≤ kelvin)
+        ∧ (kelvin ≤ 600.0)
+        ∧ is_finite ref_kelvin
+        ∧ (15.0 ≤ ref_kelvin)
+        ∧ (ref_kelvin ≤ 600.0);
+    match valid_t ∧ is_finite zero_nm ∧ 0.0 < zero_nm with
+      | false -> err outside_domain
+      | true  -> (
+        let nu0 := 1.0e7 / zero_nm;
+        let nu := nu0 + (ragan_cm1 kelvin - ragan_cm1 ref_kelvin);
+        match is_finite nu ∧ 0.0 < nu with
+          | true  -> ok (1.0e7 / nu)
+          | false -> err outside_domain
+      )
+  )

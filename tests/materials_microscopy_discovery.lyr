@@ -1,0 +1,144 @@
+// Test suite 3: elements, composition, crystal, mechanics, TEM, AFM, SEM, XRR, Raman, XAFS, discovery.
+let env.core.(
+  array.(array, slice, vec),
+  bool.(bool, false, true),
+  num.(f64, u32, u8),
+  result.(err, ok),
+)
+let env.deps.zairyo.(
+  afm.(roughness),
+  composition.(component, composition, part),
+  constants.(close_f64),
+  crystal.(bragg_two_theta_deg, cell_atom, cubic, d_spacing, density_g_cm3),
+  discovery.(pareto),
+  elements.(from_symbol, from_z, symbol_of),
+  mechanics.(engineering_to_true, hollomon),
+  problem.(describe),
+  raman.(photon_counting, temperature),
+  sem.(otsu),
+  tem.(electron_wavelength),
+  thermo.(mixing_gibbs),
+  xafs.(edge),
+  xrr.(fresnel, qz),
+)
+let env.std.testing.(expect, it, suite)
+
+let main :=
+  | () -> with suite
+    with it "elements and composition match FeNi molar mass and mixing entropy"
+      match (from_symbol "Fe", from_z 118) with
+        | (ok fe, ok og) -> (
+          expect "${close_f64 1e-6 55.845 fe.atomic_weight}" "true";
+          expect "${symbol_of fe.z}" "Fe";
+          expect "${symbol_of og.z}" "Og"
+        )
+        | _ -> expect "err" "ok"
+      match (part "Fe" 1.0, part "Ni" 1.0) with
+        | (ok p_fe, ok p_ni) -> (
+          let parts : array component 2 := [p_fe, p_ni];
+          match (composition parts[0..2], mixing_gibbs 0.5 300.0 0.0) with
+            | (ok mix, ok g) -> (
+              expect "${close_f64 0.01 114.5384 mix.molar_mass_g_mol}" "true";
+              expect "${close_f64 1e-10 0.0 (g + 300.0 * mix.mixing_entropy_j_mol_k)}" "true"
+            )
+            | _ -> expect "err" "ok"
+        )
+        | _ -> expect "err" "ok"
+
+    with it "crystal computes NaCl density (2.164 g/cm^3), d_200, and Bragg angle"
+      match cubic 5.6402 with
+        | ok lat -> (
+          let atoms : array cell_atom 8 := [
+            cell_atom (z := 11, occupancy := 1.0),
+            cell_atom (z := 11, occupancy := 1.0),
+            cell_atom (z := 11, occupancy := 1.0),
+            cell_atom (z := 11, occupancy := 1.0),
+            cell_atom (z := 17, occupancy := 1.0),
+            cell_atom (z := 17, occupancy := 1.0),
+            cell_atom (z := 17, occupancy := 1.0),
+            cell_atom (z := 17, occupancy := 1.0),
+          ];
+          match density_g_cm3 lat atoms[0..8] with
+            | ok rho -> expect "${close_f64 0.005 2.164 rho}" "true"
+            | err e  -> expect "${describe e}" "ok";
+          match d_spacing lat 2 0 0 with
+            | ok d -> (
+              expect "${close_f64 1e-12 2.8201 d}" "true";
+              match bragg_two_theta_deg d 1.54056 with
+                | ok tt -> expect "${close_f64 0.05 31.7 tt}" "true"
+                | err e -> expect "${describe e}" "ok"
+            )
+            | err e -> expect "${describe e}" "ok"
+        )
+        | err e -> expect "${describe e}" "ok"
+
+    with it "mechanics Hollomon K=1000 MPa and engineering-to-true stress=110 MPa"
+      let eps : array f64 3 := [0.01, 0.04, 0.09]
+      let sig : array f64 3 := [100.0, 200.0, 300.0]
+      match hollomon eps[0..3] sig[0..3] with
+        | ok h -> (
+          expect "${close_f64 1e-9 1000.0 h.strength_mpa}" "true";
+          expect "${close_f64 1e-12 0.5 h.exponent}" "true"
+        )
+        | err e -> expect "${describe e}" "ok"
+      let e_eng : array f64 2 := [0.0, 0.1]
+      let s_eng : array f64 2 := [0.0, 100.0]
+      match engineering_to_true e_eng[0..2] s_eng[0..2] with
+        | ok curve -> (
+          let view := vec.view curve.true_stress_mpa;
+          match slice.len view with
+            | n when 2 ≤ n -> expect "${close_f64 1e-12 110.0 view[1]}" "true"
+            | _            -> expect "short" "2"
+        )
+        | err e -> expect "${describe e}" "ok"
+
+    with it "TEM wavelength (200 kV), AFM roughness, and SEM Otsu threshold"
+      match electron_wavelength 200000.0 with
+        | ok lam -> expect "${close_f64 1e-15 2.508e-12 lam}" "true"
+        | err e  -> expect "${describe e}" "ok"
+      let heights : array f64 4 := [-1.0, 1.0, 1.0, -1.0]
+      match roughness heights[0..4] with
+        | ok r -> (
+          expect "${close_f64 1e-12 1.0 r.sa_nm}" "true";
+          expect "${close_f64 1e-12 1.0 r.sq_nm}" "true";
+          expect "${close_f64 1e-12 2.0 r.sz_nm}" "true"
+        )
+        | err e -> expect "${describe e}" "ok"
+      let px : array u8 6 := [1, 2, 1, 230, 231, 230]
+      match otsu px[0..6] with
+        | ok thr -> expect "${thr}" "2"
+        | err e  -> expect "${describe e}" "ok"
+      let flat : array u8 2 := [3, 3]
+      match otsu flat[0..2] with
+        | err _ -> expect "rejected" "rejected"
+        | ok _  -> expect "ok" "err"
+
+    with it "XRR Fresnel reflectivity, Raman thermometry, XAFS edge, and Pareto front"
+      match qz 0.0 1.54 with
+        | ok q0 -> match fresnel q0 2.0 with
+          | ok r0 -> expect "${close_f64 1e-12 1.0 r0}" "true"
+          | err e -> expect "${describe e}" "ok"
+        | err e -> expect "${describe e}" "ok"
+      match temperature 520.0 10.0 1.0 532.0e-9 photon_counting with
+        | ok t  -> expect "${close_f64 0.2 303.1 t}" "true"
+        | err e -> expect "${describe e}" "ok"
+      let xe : array f64 5 := [1.0, 2.0, 3.0, 4.0, 5.0]
+      let mu : array f64 5 := [0.0, 0.0, 0.5, 1.0, 1.0]
+      match edge xe[0..5] mu[0..5] with
+        | ok e0 -> expect "${close_f64 1e-12 3.0 e0.e0_ev}" "true"
+        | err e -> expect "${describe e}" "ok"
+      let objs : array f64 8 := [1.0, 3.0, 2.0, 3.0, 3.0, 4.0, 1.0, 3.0]
+      let dirs : array bool 2 := [false, true]
+      match pareto 4 objs[0..8] dirs[0..2] with
+        | ok front -> (
+          let view := vec.view front;
+          expect "${slice.len view}" "3";
+          match slice.len view with
+            | n when 3 ≤ n -> (
+              expect "${view[0]}" "0";
+              expect "${view[1]}" "2";
+              expect "${view[2]}" "3"
+            )
+            | _ -> expect "short" "3"
+        )
+        | err e -> expect "${describe e}" "ok"

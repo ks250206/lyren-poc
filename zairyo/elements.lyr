@@ -1,0 +1,385 @@
+// zairyo.elements: IUPAC standard atomic weights for all 118 elements
+// (plus deuterium D and tritium T), with lookup by atomic number Z and symbol.
+let env.core.(
+  bool.(false, true),
+  num.(f64, u32),
+  result.(err, ok, result),
+  text.(str),
+)
+let env.package.problem.(problem, unknown_element)
+
+let {pub} element := (
+  z             : u32,
+  atomic_weight : f64,
+)
+
+let mk : u32 -> f64 -> result element problem :=
+  | z w -> ok (element (z := z, atomic_weight := w))
+
+// Lookup IUPAC atomic weight by atomic number Z in 1..118.
+let {pub} from_z : u32 -> result element problem :=
+  | 1   -> mk 1   1.008
+  | 2   -> mk 2   4.002602
+  | 3   -> mk 3   6.94
+  | 4   -> mk 4   9.0121831
+  | 5   -> mk 5   10.81
+  | 6   -> mk 6   12.011
+  | 7   -> mk 7   14.007
+  | 8   -> mk 8   15.999
+  | 9   -> mk 9   18.998403163
+  | 10  -> mk 10  20.1797
+  | 11  -> mk 11  22.98976928
+  | 12  -> mk 12  24.305
+  | 13  -> mk 13  26.9815385
+  | 14  -> mk 14  28.085
+  | 15  -> mk 15  30.973761998
+  | 16  -> mk 16  32.06
+  | 17  -> mk 17  35.45
+  | 18  -> mk 18  39.948
+  | 19  -> mk 19  39.0983
+  | 20  -> mk 20  40.078
+  | 21  -> mk 21  44.955908
+  | 22  -> mk 22  47.867
+  | 23  -> mk 23  50.9415
+  | 24  -> mk 24  51.9961
+  | 25  -> mk 25  54.938044
+  | 26  -> mk 26  55.845
+  | 27  -> mk 27  58.933194
+  | 28  -> mk 28  58.6934
+  | 29  -> mk 29  63.546
+  | 30  -> mk 30  65.38
+  | 31  -> mk 31  69.723
+  | 32  -> mk 32  72.63
+  | 33  -> mk 33  74.921595
+  | 34  -> mk 34  78.971
+  | 35  -> mk 35  79.904
+  | 36  -> mk 36  83.798
+  | 37  -> mk 37  85.4678
+  | 38  -> mk 38  87.62
+  | 39  -> mk 39  88.90584
+  | 40  -> mk 40  91.224
+  | 41  -> mk 41  92.90637
+  | 42  -> mk 42  95.95
+  | 43  -> mk 43  98.0
+  | 44  -> mk 44  101.07
+  | 45  -> mk 45  102.9055
+  | 46  -> mk 46  106.42
+  | 47  -> mk 47  107.8682
+  | 48  -> mk 48  112.414
+  | 49  -> mk 49  114.818
+  | 50  -> mk 50  118.71
+  | 51  -> mk 51  121.76
+  | 52  -> mk 52  127.6
+  | 53  -> mk 53  126.90447
+  | 54  -> mk 54  131.293
+  | 55  -> mk 55  132.90545196
+  | 56  -> mk 56  137.327
+  | 57  -> mk 57  138.90547
+  | 58  -> mk 58  140.116
+  | 59  -> mk 59  140.90766
+  | 60  -> mk 60  144.242
+  | 61  -> mk 61  145.0
+  | 62  -> mk 62  150.36
+  | 63  -> mk 63  151.964
+  | 64  -> mk 64  157.25
+  | 65  -> mk 65  158.92535
+  | 66  -> mk 66  162.5
+  | 67  -> mk 67  164.93033
+  | 68  -> mk 68  167.259
+  | 69  -> mk 69  168.93422
+  | 70  -> mk 70  173.045
+  | 71  -> mk 71  174.9668
+  | 72  -> mk 72  178.49
+  | 73  -> mk 73  180.94788
+  | 74  -> mk 74  183.84
+  | 75  -> mk 75  186.207
+  | 76  -> mk 76  190.23
+  | 77  -> mk 77  192.217
+  | 78  -> mk 78  195.084
+  | 79  -> mk 79  196.966569
+  | 80  -> mk 80  200.592
+  | 81  -> mk 81  204.38
+  | 82  -> mk 82  207.2
+  | 83  -> mk 83  208.9804
+  | 84  -> mk 84  209.0
+  | 85  -> mk 85  210.0
+  | 86  -> mk 86  222.0
+  | 87  -> mk 87  223.0
+  | 88  -> mk 88  226.0
+  | 89  -> mk 89  227.0
+  | 90  -> mk 90  232.0377
+  | 91  -> mk 91  231.03588
+  | 92  -> mk 92  238.02891
+  | 93  -> mk 93  237.0
+  | 94  -> mk 94  244.0
+  | 95  -> mk 95  243.0
+  | 96  -> mk 96  247.0
+  | 97  -> mk 97  247.0
+  | 98  -> mk 98  251.0
+  | 99  -> mk 99  252.0
+  | 100 -> mk 100 257.0
+  | 101 -> mk 101 258.0
+  | 102 -> mk 102 259.0
+  | 103 -> mk 103 266.0
+  | 104 -> mk 104 267.0
+  | 105 -> mk 105 268.0
+  | 106 -> mk 106 269.0
+  | 107 -> mk 107 270.0
+  | 108 -> mk 108 277.0
+  | 109 -> mk 109 278.0
+  | 110 -> mk 110 281.0
+  | 111 -> mk 111 282.0
+  | 112 -> mk 112 285.0
+  | 113 -> mk 113 286.0
+  | 114 -> mk 114 289.0
+  | 115 -> mk 115 290.0
+  | 116 -> mk 116 293.0
+  | 117 -> mk 117 294.0
+  | 118 -> mk 118 294.0
+  | _   -> err unknown_element
+
+// Standard symbol lookup for elements 1..118 plus isotopes D and T.
+let {pub} from_symbol : str -> result element problem :=
+  | "D"  -> mk 1   2.0141
+  | "T"  -> mk 1   3.0160
+  | "H"  -> from_z 1
+  | "He" -> from_z 2
+  | "Li" -> from_z 3
+  | "Be" -> from_z 4
+  | "B"  -> from_z 5
+  | "C"  -> from_z 6
+  | "N"  -> from_z 7
+  | "O"  -> from_z 8
+  | "F"  -> from_z 9
+  | "Ne" -> from_z 10
+  | "Na" -> from_z 11
+  | "Mg" -> from_z 12
+  | "Al" -> from_z 13
+  | "Si" -> from_z 14
+  | "P"  -> from_z 15
+  | "S"  -> from_z 16
+  | "Cl" -> from_z 17
+  | "Ar" -> from_z 18
+  | "K"  -> from_z 19
+  | "Ca" -> from_z 20
+  | "Sc" -> from_z 21
+  | "Ti" -> from_z 22
+  | "V"  -> from_z 23
+  | "Cr" -> from_z 24
+  | "Mn" -> from_z 25
+  | "Fe" -> from_z 26
+  | "Co" -> from_z 27
+  | "Ni" -> from_z 28
+  | "Cu" -> from_z 29
+  | "Zn" -> from_z 30
+  | "Ga" -> from_z 31
+  | "Ge" -> from_z 32
+  | "As" -> from_z 33
+  | "Se" -> from_z 34
+  | "Br" -> from_z 35
+  | "Kr" -> from_z 36
+  | "Rb" -> from_z 37
+  | "Sr" -> from_z 38
+  | "Y"  -> from_z 39
+  | "Zr" -> from_z 40
+  | "Nb" -> from_z 41
+  | "Mo" -> from_z 42
+  | "Tc" -> from_z 43
+  | "Ru" -> from_z 44
+  | "Rh" -> from_z 45
+  | "Pd" -> from_z 46
+  | "Ag" -> from_z 47
+  | "Cd" -> from_z 48
+  | "In" -> from_z 49
+  | "Sn" -> from_z 50
+  | "Sb" -> from_z 51
+  | "Te" -> from_z 52
+  | "I"  -> from_z 53
+  | "Xe" -> from_z 54
+  | "Cs" -> from_z 55
+  | "Ba" -> from_z 56
+  | "La" -> from_z 57
+  | "Ce" -> from_z 58
+  | "Pr" -> from_z 59
+  | "Nd" -> from_z 60
+  | "Pm" -> from_z 61
+  | "Sm" -> from_z 62
+  | "Eu" -> from_z 63
+  | "Gd" -> from_z 64
+  | "Tb" -> from_z 65
+  | "Dy" -> from_z 66
+  | "Ho" -> from_z 67
+  | "Er" -> from_z 68
+  | "Tm" -> from_z 69
+  | "Yb" -> from_z 70
+  | "Lu" -> from_z 71
+  | "Hf" -> from_z 72
+  | "Ta" -> from_z 73
+  | "W"  -> from_z 74
+  | "Re" -> from_z 75
+  | "Os" -> from_z 76
+  | "Ir" -> from_z 77
+  | "Pt" -> from_z 78
+  | "Au" -> from_z 79
+  | "Hg" -> from_z 80
+  | "Tl" -> from_z 81
+  | "Pb" -> from_z 82
+  | "Bi" -> from_z 83
+  | "Po" -> from_z 84
+  | "At" -> from_z 85
+  | "Rn" -> from_z 86
+  | "Fr" -> from_z 87
+  | "Ra" -> from_z 88
+  | "Ac" -> from_z 89
+  | "Th" -> from_z 90
+  | "Pa" -> from_z 91
+  | "U"  -> from_z 92
+  | "Np" -> from_z 93
+  | "Pu" -> from_z 94
+  | "Am" -> from_z 95
+  | "Cm" -> from_z 96
+  | "Bk" -> from_z 97
+  | "Cf" -> from_z 98
+  | "Es" -> from_z 99
+  | "Fm" -> from_z 100
+  | "Md" -> from_z 101
+  | "No" -> from_z 102
+  | "Lr" -> from_z 103
+  | "Rf" -> from_z 104
+  | "Db" -> from_z 105
+  | "Sg" -> from_z 106
+  | "Bh" -> from_z 107
+  | "Hs" -> from_z 108
+  | "Mt" -> from_z 109
+  | "Ds" -> from_z 110
+  | "Rg" -> from_z 111
+  | "Cn" -> from_z 112
+  | "Nh" -> from_z 113
+  | "Fl" -> from_z 114
+  | "Mc" -> from_z 115
+  | "Lv" -> from_z 116
+  | "Ts" -> from_z 117
+  | "Og" -> from_z 118
+  | _    -> err unknown_element
+
+// Standard element symbol for Z in 1..118 (empty string otherwise).
+let {pub} symbol_of : u32 -> str :=
+  | 1   -> "H"
+  | 2   -> "He"
+  | 3   -> "Li"
+  | 4   -> "Be"
+  | 5   -> "B"
+  | 6   -> "C"
+  | 7   -> "N"
+  | 8   -> "O"
+  | 9   -> "F"
+  | 10  -> "Ne"
+  | 11  -> "Na"
+  | 12  -> "Mg"
+  | 13  -> "Al"
+  | 14  -> "Si"
+  | 15  -> "P"
+  | 16  -> "S"
+  | 17  -> "Cl"
+  | 18  -> "Ar"
+  | 19  -> "K"
+  | 20  -> "Ca"
+  | 21  -> "Sc"
+  | 22  -> "Ti"
+  | 23  -> "V"
+  | 24  -> "Cr"
+  | 25  -> "Mn"
+  | 26  -> "Fe"
+  | 27  -> "Co"
+  | 28  -> "Ni"
+  | 29  -> "Cu"
+  | 30  -> "Zn"
+  | 31  -> "Ga"
+  | 32  -> "Ge"
+  | 33  -> "As"
+  | 34  -> "Se"
+  | 35  -> "Br"
+  | 36  -> "Kr"
+  | 37  -> "Rb"
+  | 38  -> "Sr"
+  | 39  -> "Y"
+  | 40  -> "Zr"
+  | 41  -> "Nb"
+  | 42  -> "Mo"
+  | 43  -> "Tc"
+  | 44  -> "Ru"
+  | 45  -> "Rh"
+  | 46  -> "Pd"
+  | 47  -> "Ag"
+  | 48  -> "Cd"
+  | 49  -> "In"
+  | 50  -> "Sn"
+  | 51  -> "Sb"
+  | 52  -> "Te"
+  | 53  -> "I"
+  | 54  -> "Xe"
+  | 55  -> "Cs"
+  | 56  -> "Ba"
+  | 57  -> "La"
+  | 58  -> "Ce"
+  | 59  -> "Pr"
+  | 60  -> "Nd"
+  | 61  -> "Pm"
+  | 62  -> "Sm"
+  | 63  -> "Eu"
+  | 64  -> "Gd"
+  | 65  -> "Tb"
+  | 66  -> "Dy"
+  | 67  -> "Ho"
+  | 68  -> "Er"
+  | 69  -> "Tm"
+  | 70  -> "Yb"
+  | 71  -> "Lu"
+  | 72  -> "Hf"
+  | 73  -> "Ta"
+  | 74  -> "W"
+  | 75  -> "Re"
+  | 76  -> "Os"
+  | 77  -> "Ir"
+  | 78  -> "Pt"
+  | 79  -> "Au"
+  | 80  -> "Hg"
+  | 81  -> "Tl"
+  | 82  -> "Pb"
+  | 83  -> "Bi"
+  | 84  -> "Po"
+  | 85  -> "At"
+  | 86  -> "Rn"
+  | 87  -> "Fr"
+  | 88  -> "Ra"
+  | 89  -> "Ac"
+  | 90  -> "Th"
+  | 91  -> "Pa"
+  | 92  -> "U"
+  | 93  -> "Np"
+  | 94  -> "Pu"
+  | 95  -> "Am"
+  | 96  -> "Cm"
+  | 97  -> "Bk"
+  | 98  -> "Cf"
+  | 99  -> "Es"
+  | 100 -> "Fm"
+  | 101 -> "Md"
+  | 102 -> "No"
+  | 103 -> "Lr"
+  | 104 -> "Rf"
+  | 105 -> "Db"
+  | 106 -> "Sg"
+  | 107 -> "Bh"
+  | 108 -> "Hs"
+  | 109 -> "Mt"
+  | 110 -> "Ds"
+  | 111 -> "Rg"
+  | 112 -> "Cn"
+  | 113 -> "Nh"
+  | 114 -> "Fl"
+  | 115 -> "Mc"
+  | 116 -> "Lv"
+  | 117 -> "Ts"
+  | 118 -> "Og"
+  | _   -> ""

@@ -1,0 +1,103 @@
+// zairyo.xafs: X-ray absorption fine structure — XANES absorption edge E0
+// detection via non-uniform second-order numerical differentiation.
+let env.core.(
+  array.(slice, vec),
+  bool.(false, true),
+  effect.(fail, state),
+  failure.(oom),
+  mem.(alloc, arena, mut, ref),
+  num.(f64, u32),
+  result.(err, ok, result),
+)
+let env.package.(
+  constants.(is_finite),
+  problem.(degenerate_fit, length_mismatch, non_finite, non_monotonic, problem, too_few_points),
+)
+
+let {pub} edge_info := (
+  e0_ev      : f64,
+  peak_index : u32,
+  derivative : vec f64,
+)
+
+let scratch := arena 4294967295
+
+// Find the largest positive interior gradient d(mu)/dE on a strictly increasing energy grid.
+let {pub} edge :
+  ref (slice f64) -> ref (slice f64) -> result edge_info problem / alloc, fail oom :=
+  | energy mu when slice.len energy = slice.len mu ∧ 3 ≤ slice.len energy ->
+    match check_grid (slice.len energy) energy mu with
+      | err e -> err e
+      | ok () -> (
+        let deriv := mut (vec.empty_in scratch ());
+        compute_gradient 0 energy mu deriv;
+        let view := vec.view deriv;
+        let (peak_idx, peak_val) := match slice.len view with
+          | n when 2 ≤ n -> find_peak (n - 2) 1 (0.0 - 1.0e308) view
+          | _            -> (1, 0.0 - 1.0e308);
+        match 0.0 < peak_val ∧ peak_idx < slice.len energy with
+          | false -> err degenerate_fit
+          | true  -> ok (edge_info (
+            e0_ev      := energy[peak_idx],
+            peak_index := peak_idx,
+            derivative := deriv
+          ))
+      )
+  | energy mu when slice.len energy < slice.len mu ∨ slice.len mu < slice.len energy ->
+    err length_mismatch
+  | _ _ -> err too_few_points
+
+let check_grid : u32 -> ref (slice f64) -> ref (slice f64) -> result () problem :=
+  | 0 _ _ -> ok ()
+  | left energy mu when slice.len energy = slice.len mu ∧ left ≤ slice.len energy -> (
+    let i := slice.len energy - left;
+    let e := energy[i];
+    let y := mu[i];
+    match is_finite e ∧ is_finite y with
+      | false -> err non_finite
+      | true  -> match i with
+        | 0 -> check_grid (left - 1) energy mu
+        | _ -> match energy[i - 1] < e with
+          | false -> err non_monotonic
+          | true  -> check_grid (left - 1) energy mu
+  )
+  | _ _ _ -> ok ()
+
+// Second-order Lagrange derivative on a (possibly non-uniform) grid.
+let compute_gradient :
+  u32 -> ref (slice f64) -> ref (slice f64) -> mut {r} (vec f64) ->
+    () / alloc, fail oom, state r :=
+  | i energy mu out
+    when i < slice.len energy ∧ slice.len energy = slice.len mu ∧ 3 ≤ slice.len energy -> (
+      let n := slice.len energy;
+      let d := match i with
+        | 0 -> (mu[1] - mu[0]) / (energy[1] - energy[0])
+        | _ when i + 1 = n -> (mu[i] - mu[i - 1]) / (energy[i] - energy[i - 1])
+        | _ when i + 1 < slice.len energy -> (
+          let h1 := energy[i] - energy[i - 1];
+          let h2 := energy[i + 1] - energy[i];
+          let dy1 := mu[i] - mu[i - 1];
+          let dy2 := mu[i + 1] - mu[i];
+          (h1 * dy2 / h2 + h2 * dy1 / h1) / (h1 + h2)
+        )
+        | _ -> 0.0;
+      push_f64 d out;
+      compute_gradient (i + 1) energy mu out
+    )
+  | _ _ _ _ -> ()
+
+let find_peak : u32 -> u32 -> f64 -> ref (slice f64) -> (u32, f64) :=
+  | 0 best_i best_v _ -> (best_i, best_v)
+  | left best_i best_v deriv when 1 ≤ left ∧ left < slice.len deriv -> (
+    let i := slice.len deriv - 1 - left;
+    let v := deriv[i];
+    match best_v < v with
+      | true  -> find_peak (left - 1) i v deriv
+      | false -> find_peak (left - 1) best_i best_v deriv
+  )
+  | _ best_i best_v _ -> (best_i, best_v)
+
+let push_f64 : f64 -> mut {r} (vec f64) -> () / alloc, fail oom, state r :=
+  | v xs -> match vec.push v xs with
+    | ok _  -> ()
+    | err _ -> fail (oom ())

@@ -1,0 +1,106 @@
+// zairyo.sorption: gas physisorption — Brunauer-Emmett-Teller (BET) specific
+// surface area analysis and standard adsorbate parameters.
+let env.core.(
+  array.(slice, vec),
+  bool.(false, true),
+  effect.(fail, state),
+  failure.(oom),
+  mem.(alloc, arena, mut, ref),
+  num.(f64, u32),
+  result.(err, ok, result),
+)
+let env.package.(
+  constants.(avogadro_na, is_finite),
+  problem.(degenerate_fit, invalid_input, length_mismatch, non_monotonic, problem, too_few_points),
+  regression.(fit_line, line),
+)
+
+let {pub} adsorbate := (
+  | nitrogen_77k
+  | argon_87k
+  | co2_273k
+  | custom_adsorbate f64
+)
+
+let {pub} bet_fit := (
+  monolayer_mmol_g : f64,
+  c                : f64,
+  area_m2_g        : f64,
+  fit              : line,
+)
+
+let scratch := arena 4294967295
+
+// Molecular cross-sectional area in nm^2.
+let {pub} cross_section_nm2 : adsorbate -> f64 :=
+  | nitrogen_77k       -> 0.162
+  | argon_87k          -> 0.142
+  | co2_273k           -> 0.170
+  | custom_adsorbate a -> a
+
+// Fit the BET linear transform x / (n * (1 - x)) against relative pressure x = p/p0.
+// Supply a preselected strictly increasing adsorption branch of at least 3 points.
+let {pub} bet :
+  ref (slice f64) -> ref (slice f64) -> f64 -> result bet_fit problem / alloc, fail oom :=
+  | rel_p uptake area_nm2 when slice.len rel_p = slice.len uptake ∧ 3 ≤ slice.len rel_p ->
+    match is_finite area_nm2 ∧ 0.0 < area_nm2 with
+      | false -> err invalid_input
+      | true  -> (
+        let ys := mut (vec.empty_in scratch ());
+        match fill_bet (slice.len rel_p) 0.0 rel_p uptake ys with
+          | err e -> err e
+          | ok () -> finish_bet rel_p (vec.view ys) area_nm2
+      )
+  | rel_p uptake _ when slice.len rel_p < slice.len uptake ∨ slice.len uptake < slice.len rel_p ->
+    err length_mismatch
+  | _ _ _ -> err too_few_points
+
+let finish_bet : ref (slice f64) -> ref (slice f64) -> f64 -> result bet_fit problem :=
+  | rel_p ys area_nm2 -> match fit_line rel_p ys with
+    | err e  -> err e
+    | ok fit -> match 0.0 < fit.intercept ∧ 0.0 < fit.slope + fit.intercept with
+      | false -> err degenerate_fit
+      | true  -> (
+        let nm := 1.0 / (fit.slope + fit.intercept);
+        let c := 1.0 + fit.slope / fit.intercept;
+        let area := nm * area_nm2 * (avogadro_na * 1.0e-21);
+        match is_finite area ∧ 0.0 < area ∧ is_finite c ∧ 0.0 < c with
+          | false -> err degenerate_fit
+          | true  -> ok (bet_fit (
+            monolayer_mmol_g := nm,
+            c                := c,
+            area_m2_g        := area,
+            fit              := fit
+          ))
+      )
+
+let fill_bet :
+  u32 -> f64 -> ref (slice f64) -> ref (slice f64) -> mut {r} (vec f64) ->
+    result () problem / alloc, fail oom, state r :=
+  | 0 _ _ _ _ -> ok ()
+  | left prev rel_p uptake ys when slice.len rel_p = slice.len uptake ∧ left ≤ slice.len rel_p -> (
+    let i := slice.len rel_p - left;
+    let x := rel_p[i];
+    let n := uptake[i];
+    let ok_pt := (0.0 < x) ∧ (x < 1.0) ∧ is_finite n ∧ (0.0 < n);
+    match ok_pt with
+      | false -> err invalid_input
+      | true  -> (
+        let inc := match i with
+          | 0 -> true
+          | _ -> prev < x;
+        match inc with
+          | false -> err non_monotonic
+          | true  -> (
+            let denom := n * (1.0 - x);
+            push_f64 (x / denom) ys;
+            fill_bet (left - 1) x rel_p uptake ys
+          )
+      )
+  )
+  | _ _ _ _ _ -> ok ()
+
+let push_f64 : f64 -> mut {r} (vec f64) -> () / alloc, fail oom, state r :=
+  | v xs -> match vec.push v xs with
+    | ok _  -> ()
+    | err _ -> fail (oom ())

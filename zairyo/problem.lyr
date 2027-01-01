@@ -1,0 +1,34 @@
+// zairyo.problem: owned, zero-allocation error values returned across zairyo.
+// Using an owned enum instead of borrowed str lets callers borrow local vecs
+// without tying error lifetimes to local allocations, and keeps pure functions
+// free of the alloc effect.
+let env.core.text.(str)
+
+let {pub} problem := (
+  | invalid_input
+  | invalid_range
+  | non_finite
+  | too_few_points
+  | length_mismatch
+  | non_monotonic
+  | degenerate_fit
+  | outside_domain
+  | singular_value
+  | unknown_element
+  | duplicate_element
+  | overflow
+)
+
+let {pub} describe : problem -> str :=
+  | invalid_input     -> "invalid input value"
+  | invalid_range     -> "invalid coordinate or parameter range"
+  | non_finite        -> "non-finite floating-point value"
+  | too_few_points    -> "too few data points"
+  | length_mismatch   -> "input lengths differ"
+  | non_monotonic     -> "expected strictly monotonic axis"
+  | degenerate_fit    -> "degenerate or non-physical fit"
+  | outside_domain    -> "value outside valid calibration or physical domain"
+  | singular_value    -> "singular or zero divisor encountered"
+  | unknown_element   -> "unknown chemical element"
+  | duplicate_element -> "duplicate chemical element"
+  | overflow          -> "numerical overflow"

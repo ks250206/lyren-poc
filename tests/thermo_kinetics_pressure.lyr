@@ -1,0 +1,177 @@
+// Test suite 2: pressure, thermal, sorption, electrochem, thermo, kinetics, reliability.
+let env.core.(
+  array.(array, slice, vec),
+  num.(f64),
+  option.(none, some),
+  result.(err, ok),
+)
+let env.deps.zairyo.(
+  constants.(close_f64, gas_constant_r),
+  electrochem.(ir_compensate, tafel, to_rhe),
+  kinetics.(arrhenius_at, arrhenius_new, fit_arrhenius),
+  pressure.(
+    akahama2006,
+    dewaele2008,
+    diamond_edge_at,
+    diamond_pressure,
+    eremets2023,
+    mao1986,
+    ruby2020,
+    ruby_at,
+    ruby_line,
+    ruby_pressure,
+  ),
+  problem.(describe),
+  reliability.(weibull_failed, weibull_new, weibull_quantile, weibull_resized),
+  sorption.(bet, cross_section_nm2, nitrogen_77k),
+  thermal.(crystallinity_percent, kissinger),
+  thermo.(
+    ellingham_crossover_temp_k,
+    ellingham_new,
+    mixing_gibbs,
+    regular_solution_critical_temp_k,
+    water_her_potential_v,
+    water_oer_potential_v,
+  ),
+)
+let env.std.(math, testing.(expect, it, suite))
+
+let kissinger_rate : f64 -> f64 :=
+  | t -> t * t * math.exp (13.0 - 80000.0 / (gas_constant_r * t))
+
+let bet_uptake : f64 -> f64 :=
+  | p -> 20.0 * p / ((1.0 - p) * (1.0 + 9.0 * p))
+
+let main :=
+  | () -> with suite
+    with it "pressure gauges round-trip ruby and diamond scales and enforce calibration bounds"
+      match ruby_line ruby2020 50.0 694.25 with
+        | ok wl -> match ruby_pressure ruby2020 wl 694.25 with
+          | ok p  -> expect "${close_f64 1e-10 50.0 p}" "true"
+          | err e -> expect "${describe e}" "ok"
+        | err e -> expect "${describe e}" "ok"
+      match ruby_line dewaele2008 120.0 694.25 with
+        | ok wl -> match ruby_pressure dewaele2008 wl 694.25 with
+          | ok p  -> expect "${close_f64 1e-10 120.0 p}" "true"
+          | err e -> expect "${describe e}" "ok"
+        | err e -> expect "${describe e}" "ok"
+      match ruby_pressure mao1986 800.0 694.25 with
+        | err _ -> expect "rejected" "rejected"
+        | ok _  -> expect "ok" "err"
+      match diamond_edge_at akahama2006 100.0 1333.0 with
+        | ok nu -> match diamond_pressure akahama2006 nu 1333.0 with
+          | ok p  -> expect "${close_f64 1e-10 100.0 p}" "true"
+          | err e -> expect "${describe e}" "ok"
+        | err e -> expect "${describe e}" "ok"
+      match diamond_edge_at eremets2023 300.0 1333.0 with
+        | ok nu -> match diamond_pressure eremets2023 nu 1333.0 with
+          | ok p  -> expect "${close_f64 1e-10 300.0 p}" "true"
+          | err e -> expect "${describe e}" "ok"
+        | err e -> expect "${describe e}" "ok"
+      match ruby_at 300.0 694.25 300.0 with
+        | ok wl -> expect "${close_f64 1e-12 694.25 wl}" "true"
+        | err e -> expect "${describe e}" "ok"
+
+    with it "thermal Kissinger recovers 80 kJ/mol activation energy"
+      let temps : array f64 4 := [400.0, 410.0, 420.0, 430.0]
+      let rates : array f64 4 := [
+        kissinger_rate 400.0,
+        kissinger_rate 410.0,
+        kissinger_rate 420.0,
+        kissinger_rate 430.0,
+      ]
+      match kissinger rates[0..4] temps[0..4] with
+        | ok k  -> expect "${close_f64 1e-10 80.0 k.activation_kj_mol}" "true"
+        | err e -> expect "${describe e}" "ok"
+      match crystallinity_percent 50.0 100.0 10.0 with
+        | ok pct -> expect "${close_f64 1e-12 40.0 pct}" "true"
+        | err e  -> expect "${describe e}" "ok"
+
+    with it "sorption BET recovers C=10, monolayer=2 mmol/g, area=195.11736 m^2/g"
+      let xs : array f64 4 := [0.05, 0.1, 0.15, 0.2]
+      let ns : array f64 4 := [
+        bet_uptake 0.05,
+        bet_uptake 0.1,
+        bet_uptake 0.15,
+        bet_uptake 0.2,
+      ]
+      match bet xs[0..4] ns[0..4] (cross_section_nm2 nitrogen_77k) with
+        | ok b -> (
+          expect "${close_f64 1e-10 10.0 b.c}" "true";
+          expect "${close_f64 1e-10 2.0 b.monolayer_mmol_g}" "true";
+          expect "${close_f64 1e-4 195.11736 b.area_m2_g}" "true"
+        )
+        | err e -> expect "${describe e}" "ok"
+
+    with it "electrochem Tafel recovers 60 mV/dec and 0.1 mA/cm^2 and rejects mixed signs"
+      let eta : array f64 3 := [0.06, 0.12, 0.18]
+      let cur : array f64 3 := [1.0, 10.0, 100.0]
+      match tafel eta[0..3] cur[0..3] with
+        | ok tf -> (
+          expect "${close_f64 1e-10 60.0 tf.slope_mv_dec}" "true";
+          expect "${close_f64 1e-12 0.1 tf.exchange_ma_cm2}" "true"
+        )
+        | err e -> expect "${describe e}" "ok"
+      let bad_e : array f64 2 := [0.0, 1.0]
+      let bad_j : array f64 2 := [-1.0, 1.0]
+      match tafel bad_e[0..2] bad_j[0..2] with
+        | err _ -> expect "rejected" "rejected"
+        | ok _  -> expect "ok" "err"
+      match to_rhe 0.0 0.0 7.0 298.15 with
+        | ok rhe -> expect "${close_f64 1e-3 0.4141 rhe}" "true"
+        | err e  -> expect "${describe e}" "ok"
+      let v_in : array f64 2 := [1.0, 1.5]
+      let i_in : array f64 2 := [0.1, 0.2]
+      match ir_compensate v_in[0..2] i_in[0..2] 2.0 0.85 with
+        | ok corr -> (
+          let view := vec.view corr;
+          match slice.len view with
+            | n when 2 ≤ n -> expect "${close_f64 1e-12 0.83 view[0]}" "true"
+            | _            -> expect "short" "2"
+        )
+        | err e -> expect "${describe e}" "ok"
+
+    with it "thermo regular solution, Ellingham crossover, and water stability potentials"
+      match mixing_gibbs 0.5 300.0 0.0 with
+        | ok g -> expect "${close_f64 1e-10 ((0.0 - 300.0) * gas_constant_r * math.log 2.0) g}" "true"
+        | err e -> expect "${describe e}" "ok"
+      match regular_solution_critical_temp_k (2.0 * gas_constant_r * 1000.0) with
+        | ok tc -> expect "${close_f64 1e-12 1000.0 tc}" "true"
+        | err e -> expect "${describe e}" "ok"
+      match (ellingham_new (-500.0) (-100.0) 300.0 2000.0, ellingham_new (-400.0) 0.0 300.0 2000.0) with
+        | (ok a, ok b) -> match ellingham_crossover_temp_k a b with
+          | some t -> expect "${close_f64 1e-10 1000.0 t}" "true"
+          | none   -> expect "none" "some"
+        | _ -> expect "err" "ok"
+      expect "${close_f64 1e-3 1.229 (water_oer_potential_v 0.0 298.15)}" "true"
+      expect "${close_f64 1e-12 0.0 (water_her_potential_v 0.0 298.15)}" "true"
+
+    with it "kinetics Arrhenius and reliability Weibull laws"
+      match arrhenius_new 1.0e6 50000.0 with
+        | ok law -> (
+          let ts : array f64 3 := [400.0, 500.0, 600.0];
+          let ks : array f64 3 := [
+            arrhenius_at law 400.0,
+            arrhenius_at law 500.0,
+            arrhenius_at law 600.0,
+          ];
+          match fit_arrhenius ts[0..3] ks[0..3] with
+            | ok res -> (
+              expect "${close_f64 1e-5 1.0e6 res.law.prefactor}" "true";
+              expect "${close_f64 1e-8 50000.0 res.law.energy_j_mol}" "true"
+            )
+            | err e -> expect "${describe e}" "ok"
+        )
+        | err e -> expect "${describe e}" "ok"
+      match weibull_new 2.0 100.0 with
+        | ok w -> (
+          let f := weibull_failed w 100.0;
+          expect "${close_f64 1e-12 (1.0 - math.exp (-1.0)) f}" "true";
+          match weibull_quantile w f with
+            | ok q  -> expect "${close_f64 1e-10 100.0 q}" "true"
+            | err e -> expect "${describe e}" "ok";
+          match weibull_resized w 4.0 with
+            | ok w2 -> expect "${close_f64 1e-12 50.0 w2.scale}" "true"
+            | err e -> expect "${describe e}" "ok"
+        )
+        | err e -> expect "${describe e}" "ok"

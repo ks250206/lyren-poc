@@ -1,0 +1,106 @@
+// zairyo.thermo: solution thermodynamics and aqueous/Ellingham equilibria.
+let env.core.(
+  bool.(false, true),
+  mem.(ref),
+  num.(f64),
+  option.(none, option, some),
+  result.(err, ok, result),
+  text.(str),
+)
+let env.package.(
+  constants.(eq_f64, faraday_f, gas_constant_r, is_finite, ln10),
+  problem.(invalid_input, overflow, problem),
+)
+let env.std.math
+
+// Ideal Gibbs energy of binary mixing (J/mol) at mole fraction x and temperature T (K).
+let {pub} ideal_mixing_gibbs : f64 -> f64 -> result f64 problem :=
+  | x temp_k -> match is_finite temp_k ∧ 0.0 < temp_k ∧ 0.0 ≤ x ∧ x ≤ 1.0 with
+    | false -> err invalid_input
+    | true  -> match eq_f64 x 0.0 ∨ eq_f64 x 1.0 with
+      | true  -> ok 0.0
+      | false -> ok (gas_constant_r * temp_k * (x * math.log x + (1.0 - x) * math.log1p (0.0 - x)))
+
+// Symmetric binary regular solution Gibbs energy of mixing (J/mol).
+// omega is the regular solution interaction parameter in J/mol.
+let {pub} mixing_gibbs : f64 -> f64 -> f64 -> result f64 problem :=
+  | x temp_k omega -> match is_finite omega with
+    | false -> err invalid_input
+    | true  -> match ideal_mixing_gibbs x temp_k with
+      | err e    -> err e
+      | ok ideal -> (
+        let g := ideal + omega * x * (1.0 - x);
+        match is_finite g with
+          | true  -> ok g
+          | false -> err overflow
+      )
+
+// Upper critical solution temperature Tc = omega / (2 R) in K for omega > 0.
+let {pub} regular_solution_critical_temp_k : f64 -> result f64 problem :=
+  | omega -> match is_finite omega ∧ 0.0 < omega with
+    | true  -> ok (omega / (2.0 * gas_constant_r))
+    | false -> err invalid_input
+
+// Linear Ellingham approximation delta_G(T) = delta_H - T * delta_S / 1000 (kJ/mol O2).
+let {pub} ellingham_line := (
+  delta_h_kj_mol_o2   : f64,
+  delta_s_j_mol_o2_k  : f64,
+  t_min_k             : f64,
+  t_max_k             : f64,
+)
+
+let {pub} ellingham_new : f64 -> f64 -> f64 -> f64 -> result ellingham_line problem :=
+  | h s low high -> (
+    let valid :=
+      is_finite h
+        ∧ is_finite s
+        ∧ is_finite low
+        ∧ is_finite high
+        ∧ (0.0 < low)
+        ∧ (low < high);
+    match valid with
+      | true  -> ok (ellingham_line (
+        delta_h_kj_mol_o2  := h,
+        delta_s_j_mol_o2_k := s,
+        t_min_k            := low,
+        t_max_k            := high
+      ))
+      | false -> err invalid_input
+  )
+
+let {pub} ellingham_delta_g_kj : ref ellingham_line -> f64 -> f64 :=
+  | line temp_k -> line.delta_h_kj_mol_o2 - temp_k * line.delta_s_j_mol_o2_k / 1000.0
+
+// Equilibrium log10(pO2) at temperature T (K).
+let {pub} ellingham_log10_po2 : ref ellingham_line -> f64 -> result f64 problem :=
+  | line temp_k -> match is_finite temp_k ∧ 0.0 < temp_k with
+    | false -> err invalid_input
+    | true  -> ok (1000.0 * ellingham_delta_g_kj line temp_k / (gas_constant_r * temp_k * ln10))
+
+// Crossover temperature (K) where two Ellingham lines intersect within both ranges.
+let {pub} ellingham_crossover_temp_k :
+  ref ellingham_line -> ref ellingham_line -> option f64 :=
+  | a b -> (
+    let ds := a.delta_s_j_mol_o2_k - b.delta_s_j_mol_o2_k;
+    match eq_f64 ds 0.0 with
+      | true  -> none
+      | false -> (
+        let t := 1000.0 * (a.delta_h_kj_mol_o2 - b.delta_h_kj_mol_o2) / ds;
+        let in_range :=
+          (a.t_min_k ≤ t) ∧ (t ≤ a.t_max_k) ∧ (b.t_min_k ≤ t) ∧ (t ≤ b.t_max_k);
+        match in_range with
+          | true  -> some t
+          | false -> none
+      )
+  )
+
+let nernst_slope : f64 -> f64 :=
+  | temp_k -> gas_constant_r * temp_k * ln10 / faraday_f
+
+// Water hydrogen evolution (HER) equilibrium potential vs SHE (V).
+let {pub} water_her_potential_v : f64 -> f64 -> f64 :=
+  | ph temp_k -> (0.0 - nernst_slope temp_k) * ph
+
+// Water oxygen evolution (OER) equilibrium potential vs SHE (V).
+let {pub} water_oer_potential_v : f64 -> f64 -> f64 :=
+  | ph temp_k -> 1.229 - 0.000846 * (temp_k - 298.15) + water_her_potential_v ph temp_k

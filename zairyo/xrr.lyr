@@ -1,0 +1,76 @@
+// zairyo.xrr: X-ray and neutron reflectometry — specular momentum transfer Qz,
+// critical edge, and ideal sharp-interface Fresnel reflectivity.
+let env.core.(
+  bool.(false, true),
+  num.(f64),
+  result.(err, ok, result),
+)
+let env.package.(
+  constants.(deg_to_rad, is_finite, max_f64, rad_to_deg),
+  problem.(invalid_input, outside_domain, overflow, problem),
+)
+let env.std.(math, math.angle)
+
+// Specular momentum transfer Qz (A^-1) for full scattering angle 2theta (deg)
+// and wavelength (A).
+let {pub} qz : f64 -> f64 -> result f64 problem :=
+  | two_theta_deg wavelength -> (
+    let valid :=
+      (0.0 ≤ two_theta_deg)
+        ∧ (two_theta_deg ≤ 180.0)
+        ∧ is_finite wavelength
+        ∧ (0.0 < wavelength);
+    match valid with
+      | false -> err invalid_input
+      | true  -> (
+        let q := 4.0 * math.pi * angle.sin (deg_to_rad (0.5 * two_theta_deg)) / wavelength;
+        match is_finite q with
+          | true  -> ok q
+          | false -> err overflow
+      )
+  )
+
+// Ideal sharp-interface Fresnel reflectivity without absorption.
+// contrast is scattering length density (SLD) contrast in 10^-6 A^-2.
+let {pub} fresnel : f64 -> f64 -> result f64 problem :=
+  | q_inv_angstrom contrast -> (
+    let valid :=
+      is_finite contrast
+        ∧ (0.0 < contrast)
+        ∧ is_finite q_inv_angstrom
+        ∧ (0.0 ≤ q_inv_angstrom);
+    match valid with
+      | false -> err invalid_input
+      | true  -> (
+        let qc := math.sqrt (16.0e-6 * math.pi * contrast);
+        match q_inv_angstrom ≤ qc with
+          | true  -> ok 1.0
+          | false -> (
+            let r := qc / q_inv_angstrom;
+            let s := math.sqrt ((1.0 - r) * (1.0 + r));
+            let amp := r * r / ((1.0 + s) * (1.0 + s));
+            ok (amp * amp)
+          )
+      )
+  )
+
+// Critical momentum transfer Qc (A^-1) for substrate and ambient SLD (10^-6 A^-2).
+let {pub} critical_qz : f64 -> f64 -> f64 :=
+  | sld ambient -> math.sqrt (16.0e-6 * math.pi * max_f64 (sld - ambient) 0.0)
+
+// Inverse conversion from Qz (A^-1) to 2theta (deg).
+let {pub} qz_to_two_theta : f64 -> f64 -> result f64 problem :=
+  | q wavelength -> (
+    let s := q * wavelength / (4.0 * math.pi);
+    match (0.0 ≤ q) ∧ (0.0 < wavelength) ∧ is_finite wavelength ∧ (s ≤ 1.0) with
+      | true  -> ok (2.0 * rad_to_deg (angle.asin s))
+      | false -> err outside_domain
+  )
+
+// Critical incidence angle theta_c (deg).
+let {pub} critical_angle_deg : f64 -> f64 -> f64 -> result f64 problem :=
+  | sld wavelength ambient -> match is_finite sld ∧ is_finite ambient with
+    | false -> err invalid_input
+    | true  -> match qz_to_two_theta (critical_qz sld ambient) wavelength with
+      | err e -> err e
+      | ok tt -> ok (0.5 * tt)

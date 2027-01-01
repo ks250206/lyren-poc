@@ -1,0 +1,197 @@
+// zairyo.xrd: powder X-ray diffraction analysis — instrumental broadening
+// correction, Scherrer crystallite size, Williamson-Hall analysis,
+// goniometer Q-space conversion, Lorentz-polarization factor, and Gaussian profile.
+let env.core.(
+  array.(slice, vec),
+  bool.(false, true),
+  effect.(fail, state),
+  failure.(oom),
+  mem.(alloc, arena, mut, ref),
+  num.(f64, u32),
+  option.(none, option, some),
+  result.(err, ok, result),
+)
+let env.package.(
+  constants.(deg_to_rad, eq_f64, is_finite, min_f64, rad_to_deg, tau),
+  problem.(invalid_input, outside_domain, problem),
+  regression.(fit_line, line),
+)
+let env.std.(math, math.angle)
+
+let {pub} broadening := (
+  | gaussian
+  | lorentzian
+  | voigt_approx
+)
+
+let {pub} peak := (
+  two_theta_deg  : f64,
+  fwhm_deg       : f64,
+  instrument_deg : f64,
+)
+
+let {pub} radiation := (
+  wavelength_angstrom : f64,
+  shape_factor        : f64,
+  correction          : broadening,
+)
+
+let {pub} williamson_hall_fit := (
+  size_nm     : f64,
+  microstrain : f64,
+  fit         : line,
+)
+
+let scratch := arena 4294967295
+
+// Cu K-alpha-1 radiation, K = 0.9 and Gaussian instrumental broadening.
+let {pub} cu_ka1 : () -> radiation :=
+  | () -> radiation (
+    wavelength_angstrom := 1.54056,
+    shape_factor        := 0.9,
+    correction          := gaussian
+  )
+
+// Correct observed FWHM w for instrumental broadening b.
+let {pub} correct_instrumental_fwhm : f64 -> f64 -> broadening -> f64 :=
+  | w b _ when w ≤ 0.0 ∨ w ≤ b -> 0.0
+  | w b _ when b ≤ 0.0         -> w
+  | w b kind -> match kind with
+    | gaussian     -> math.sqrt ((w - b) * (w + b))
+    | lorentzian   -> w - b
+    | voigt_approx -> w - b * b / w
+
+let coordinates : ref peak -> broadening -> result (f64, f64) problem :=
+  | p kind -> (
+    let w := p.fwhm_deg;
+    let b := p.instrument_deg;
+    let valid :=
+      (0.0 < p.two_theta_deg)
+        ∧ (p.two_theta_deg < 180.0)
+        ∧ is_finite w
+        ∧ (b < w)
+        ∧ (0.0 ≤ b);
+    match valid with
+      | false -> err invalid_input
+      | true  -> (
+        let width := correct_instrumental_fwhm w b kind;
+        let theta := deg_to_rad (0.5 * p.two_theta_deg);
+        ok (4.0 * angle.sin theta, deg_to_rad width * angle.cos theta)
+      )
+  )
+
+let size_from_intercept : ref radiation -> f64 -> result f64 problem :=
+  | r intercept -> (
+    let valid :=
+      (0.0 < r.wavelength_angstrom)
+        ∧ (0.0 < r.shape_factor)
+        ∧ (0.0 < intercept);
+    match valid with
+      | false -> err invalid_input
+      | true  -> (
+        let size := r.shape_factor * r.wavelength_angstrom / (10.0 * intercept);
+        match is_finite size ∧ 0.0 < size with
+          | false -> err invalid_input
+          | true  -> ok size
+      )
+  )
+
+// Correct the observed FWHM and estimate the coherent domain size in nm.
+let {pub} scherrer_nm : ref peak -> ref radiation -> result f64 problem :=
+  | p r -> match coordinates p r.correction with
+    | err e     -> err e
+    | ok (_, y) -> size_from_intercept r y
+
+// Fit beta * cos(theta) against 4 * sin(theta). Return size in nm and signed strain.
+let {pub} williamson_hall :
+  ref (slice peak) -> ref radiation -> result williamson_hall_fit problem / alloc, fail oom :=
+  | peaks r -> (
+    let xs := mut (vec.empty_in scratch ());
+    let ys := mut (vec.empty_in scratch ());
+    match collect_wh 0 peaks r.correction xs ys with
+      | err e -> err e
+      | ok () -> match fit_line (vec.view xs) (vec.view ys) with
+        | err e  -> err e
+        | ok fit -> match size_from_intercept r fit.intercept with
+          | err e -> err e
+          | ok sz -> ok (williamson_hall_fit (
+            size_nm     := sz,
+            microstrain := fit.slope,
+            fit         := fit
+          ))
+  )
+
+let collect_wh :
+  u32 -> ref (slice peak) -> broadening -> mut {a} (vec f64) -> mut {b} (vec f64) ->
+    result () problem / alloc, fail oom, state a, state b :=
+  | i peaks kind xs ys when i < slice.len peaks -> match coordinates peaks[i] kind with
+    | err e      -> err e
+    | ok (x, y)  -> (
+      push_f64 x xs;
+      push_f64 y ys;
+      collect_wh (i + 1) peaks kind xs ys
+    )
+  | _ _ _ _ _ -> ok ()
+
+let push_f64 : f64 -> mut {r} (vec f64) -> () / alloc, fail oom, state r :=
+  | v xs -> match vec.push v xs with
+    | ok _  -> ()
+    | err _ -> fail (oom ())
+
+// Convert goniometer (omega, 2theta) in degrees to reciprocal space (Qx, Qz) in A^-1.
+let {pub} omega_2theta_to_q : f64 -> f64 -> f64 -> result (f64, f64) problem :=
+  | omega_deg two_theta_deg wavelength -> (
+    let valid :=
+      (0.0 < wavelength)
+        ∧ is_finite wavelength
+        ∧ is_finite omega_deg
+        ∧ is_finite two_theta_deg;
+    match valid with
+      | false -> err invalid_input
+      | true  -> (
+        let w := deg_to_rad omega_deg;
+        let e := deg_to_rad (two_theta_deg - omega_deg);
+        let k := tau / wavelength;
+        ok (k * (angle.cos w - angle.cos e), k * (angle.sin w + angle.sin e))
+      )
+  )
+
+// Convert reciprocal space (Qx, Qz) in A^-1 back to (omega, 2theta) in degrees.
+let {pub} q_to_omega_2theta : f64 -> f64 -> f64 -> result (f64, f64) problem :=
+  | qx qz wavelength -> (
+    let q := math.hypot qx qz;
+    let s := q * wavelength / (4.0 * math.pi);
+    match (0.0 < wavelength) ∧ (0.0 ≤ s) ∧ (s ≤ 1.0 + 1.0e-12) with
+      | false -> err outside_domain
+      | true  -> match eq_f64 q 0.0 with
+        | true  -> ok (0.0, 0.0)
+        | false -> (
+          let theta := angle.asin (min_f64 s 1.0);
+          let psi := angle.toward qz qx;
+          ok (rad_to_deg (theta - psi), rad_to_deg (2.0 * theta))
+        )
+  )
+
+// Lorentz-polarization factor for 2theta in (0, 180) deg and optional monochromator angle.
+let {pub} lorentz_polarization : f64 -> option f64 -> result f64 problem :=
+  | two_theta monochromator when 0.0 < two_theta ∧ two_theta < 180.0 -> (
+    let theta := deg_to_rad (0.5 * two_theta);
+    let c := angle.cos (2.0 * theta);
+    let m_deg := match monochromator with
+      | some v -> v
+      | none   -> 0.0;
+    let m := angle.cos (deg_to_rad m_deg);
+    let s := angle.sin theta;
+    ok ((1.0 + m * m * c * c) / ((1.0 + m * m) * s * s * angle.cos theta))
+  )
+  | _ _ -> err outside_domain
+
+// Unit-area Gaussian peak profile in degrees of 2theta.
+let {pub} gaussian_profile : f64 -> f64 -> result f64 problem :=
+  | dx fwhm when 0.0 < fwhm ∧ is_finite fwhm ∧ is_finite dx -> (
+    let u := dx / fwhm;
+    let ln2 := math.log 2.0;
+    let norm := 2.0 * math.sqrt (ln2 / math.pi) / fwhm;
+    ok (norm * math.exp (0.0 - 4.0 * ln2 * u * u))
+  )
+  | _ _ -> err invalid_input

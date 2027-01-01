@@ -1,0 +1,116 @@
+// zairyo.regression: centered ordinary least squares linear regression.
+// Zero-allocation implementation over borrowed f64 slices.
+let env.core.(
+  array.(slice),
+  bool.(bool, false, true),
+  mem.(ref),
+  num.(f64, u32, u64),
+  result.(err, ok, result),
+)
+let env.package.(
+  constants.(eq_f64, is_finite),
+  problem.(invalid_range, length_mismatch, non_finite, overflow, problem, too_few_points),
+)
+let env.std.(math, num.f64)
+
+// Straight line fit y = slope * x + intercept with unweighted RMS residual
+// and coefficient of determination R^2.
+let {pub} line := (
+  slope     : f64,
+  intercept : f64,
+  mean_x    : f64,
+  mean_y    : f64,
+  rms       : f64,
+  r_squared : f64,
+  count     : u32,
+)
+
+// Evaluate the fitted line at x around the sample mean for stability.
+let {pub} predict : ref line -> f64 -> f64 :=
+  | fit x -> fit.mean_y + fit.slope * (x - fit.mean_x)
+
+// Fit y = slope * x + intercept by centered ordinary least squares.
+// Requires at least two finite points with non-constant x.
+let {pub} fit_line : ref (slice f64) -> ref (slice f64) -> result line problem :=
+  | xs ys when slice.len xs = slice.len ys ∧ 2 ≤ slice.len xs ->
+    match all_finite 0 xs ∧ all_finite 0 ys with
+      | false -> err non_finite
+      | true  -> (
+        let n  := slice.len xs;
+        let nf := f64.of_u64 (u64 n);
+        let mx := sum_slice 0 0.0 xs / nf;
+        let my := sum_slice 0 0.0 ys / nf;
+        match (all_equal 1 xs[0] xs, all_equal 1 ys[0] ys) with
+          | (true, _)      -> err invalid_range
+          | (false, true)  -> finalize xs ys n nf mx my 0.0 0.0
+          | (false, false) -> (
+            let (sxx, sxy, syy) := moments 0 mx my 0.0 0.0 0.0 xs ys;
+            match is_finite sxx ∧ 0.0 < sxx with
+              | false -> err invalid_range
+              | true  -> finalize xs ys n nf mx my (sxy / sxx) syy
+          )
+      )
+  | xs ys when slice.len xs < slice.len ys ∨ slice.len ys < slice.len xs ->
+    err length_mismatch
+  | _ _ -> err too_few_points
+
+let finalize :
+  ref (slice f64) -> ref (slice f64) -> u32 -> f64 -> f64 -> f64 -> f64 -> f64 ->
+    result line problem :=
+  | xs ys n nf mx my slope syy -> (
+    let intercept := my - slope * mx;
+    match is_finite slope ∧ is_finite intercept with
+      | false -> err non_finite
+      | true  -> (
+        let sse := sum_sq_err 0 mx my slope 0.0 xs ys;
+        let rms := math.sqrt (sse / nf);
+        let r2 := match eq_f64 syy 0.0 with
+          | true  -> 1.0
+          | false -> 1.0 - sse / syy;
+        match is_finite rms ∧ is_finite r2 with
+          | false -> err overflow
+          | true  -> ok (line (
+            slope     := slope,
+            intercept := intercept,
+            mean_x    := mx,
+            mean_y    := my,
+            rms       := rms,
+            r_squared := r2,
+            count     := n
+          ))
+      )
+  )
+
+let all_finite : u32 -> ref (slice f64) -> bool :=
+  | i xs when i < slice.len xs -> match is_finite xs[i] with
+    | true  -> all_finite (i + 1) xs
+    | false -> false
+  | _ _ -> true
+
+let all_equal : u32 -> f64 -> ref (slice f64) -> bool :=
+  | i first xs when i < slice.len xs -> match eq_f64 xs[i] first with
+    | true  -> all_equal (i + 1) first xs
+    | false -> false
+  | _ _ _ -> true
+
+let sum_slice : u32 -> f64 -> ref (slice f64) -> f64 :=
+  | i acc xs when i < slice.len xs -> sum_slice (i + 1) (acc + xs[i]) xs
+  | _ acc _ -> acc
+
+let moments :
+  u32 -> f64 -> f64 -> f64 -> f64 -> f64 -> ref (slice f64) -> ref (slice f64) ->
+    (f64, f64, f64) :=
+  | i mx my sxx sxy syy xs ys when i < slice.len xs ∧ i < slice.len ys -> (
+    let dx := xs[i] - mx;
+    let dy := ys[i] - my;
+    moments (i + 1) mx my (sxx + dx * dx) (sxy + dx * dy) (syy + dy * dy) xs ys
+  )
+  | _ _ _ sxx sxy syy _ _ -> (sxx, sxy, syy)
+
+let sum_sq_err :
+  u32 -> f64 -> f64 -> f64 -> f64 -> ref (slice f64) -> ref (slice f64) -> f64 :=
+  | i mx my slope acc xs ys when i < slice.len xs ∧ i < slice.len ys -> (
+    let err_i := (ys[i] - my) - slope * (xs[i] - mx);
+    sum_sq_err (i + 1) mx my slope (acc + err_i * err_i) xs ys
+  )
+  | _ _ _ _ acc _ _ -> acc

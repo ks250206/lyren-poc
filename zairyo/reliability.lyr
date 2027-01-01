@@ -1,0 +1,59 @@
+// zairyo.reliability: Weibull strength and lifetime statistics.
+// F(x) = 1 - exp(-((x - threshold) / scale)^shape) for x > threshold.
+let env.core.(
+  bool.(false, true),
+  mem.(ref),
+  num.(f64),
+  result.(err, ok, result),
+)
+let env.package.(
+  constants.(is_finite),
+  problem.(invalid_input, problem),
+)
+let env.std.math
+
+let {pub} weibull := (
+  shape     : f64,
+  scale     : f64,
+  threshold : f64,
+)
+
+let {pub} weibull_new : f64 -> f64 -> result weibull problem :=
+  | shape scale -> match is_finite shape ∧ 0.0 < shape ∧ is_finite scale ∧ 0.0 < scale with
+    | true  -> ok (weibull (shape := shape, scale := scale, threshold := 0.0))
+    | false -> err invalid_input
+
+// Cumulative failure probability F(x).
+let {pub} weibull_failed : ref weibull -> f64 -> f64 :=
+  | w x when x ≤ w.threshold -> 0.0
+  | w x -> (
+    let z := ((x - w.threshold) / w.scale) |> math.power w.shape;
+    0.0 - math.expm1 (0.0 - z)
+  )
+
+// Survival probability S(x) = 1 - F(x).
+let {pub} weibull_survival : ref weibull -> f64 -> f64 :=
+  | w x -> 1.0 - weibull_failed w x
+
+// Quantile x at failure fraction in (0, 1).
+let {pub} weibull_quantile : ref weibull -> f64 -> result f64 problem :=
+  | w fraction -> match 0.0 < fraction ∧ fraction < 1.0 with
+    | false -> err invalid_input
+    | true  -> (
+      let u := (0.0 - math.log1p (0.0 - fraction)) |> math.power (1.0 / w.shape);
+      ok (w.threshold + w.scale * u)
+    )
+
+// Weakest-link volume/surface size scaling: larger specimens (ratio > 1) are weaker.
+let {pub} weibull_resized : ref weibull -> f64 -> result weibull problem :=
+  | w ratio -> match is_finite ratio ∧ 0.0 < ratio with
+    | false -> err invalid_input
+    | true  -> (
+      let exp := (0.0 - 1.0) / w.shape;
+      let scaled := w.scale * (ratio |> math.power exp);
+      ok (weibull (
+        shape     := w.shape,
+        scale     := scaled,
+        threshold := w.threshold
+      ))
+    )

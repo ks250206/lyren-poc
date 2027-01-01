@@ -1,0 +1,32 @@
+// zairyo.tem: transmission electron microscopy — relativistic electron
+// de Broglie wavelength.
+let env.core.(
+  bool.(false, true),
+  num.(f64),
+  result.(err, ok, result),
+)
+let env.package.(
+  constants.(electron_mass_me, elementary_charge_e, is_finite, planck_h, speed_of_light_c),
+  problem.(invalid_input, problem),
+)
+let env.std.math
+
+// Relativistic de Broglie wavelength in meters for positive accelerating voltage (V).
+let {pub} electron_wavelength : f64 -> result f64 problem :=
+  | voltage_v -> match is_finite voltage_v ∧ 0.0 < voltage_v with
+    | false -> err invalid_input
+    | true  -> (
+      let energy := elementary_charge_e * voltage_v;
+      let c := speed_of_light_c;
+      let m := electron_mass_me;
+      let momentum := math.sqrt (energy * (2.0 * m + energy / (c * c)));
+      match is_finite momentum ∧ 0.0 < momentum with
+        | true  -> ok (planck_h / momentum)
+        | false -> err invalid_input
+    )
+
+// Relativistic de Broglie wavelength in Angstroms for voltage in kV.
+let {pub} electron_wavelength_angstrom : f64 -> result f64 problem :=
+  | voltage_kv -> match electron_wavelength (1000.0 * voltage_kv) with
+    | err e -> err e
+    | ok m  -> ok (m * 1.0e10)
