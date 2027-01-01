@@ -1,0 +1,103 @@
+// zairyo.composition: stoichiometric composition analysis — molar mass,
+// atomic fractions, mass fractions, and ideal configurational mixing entropy.
+let env.core.(
+  array.(slice, vec),
+  bool.(bool, false, true),
+  effect.(fail, state),
+  failure.(oom),
+  mem.(alloc, arena, mut, ref),
+  num.(f64, u32),
+  result.(err, ok, result),
+  text.(str),
+)
+let env.package.(
+  constants.(gas_constant_r, is_finite),
+  elements.(from_symbol, from_z),
+  problem.(duplicate_element, invalid_input, problem),
+)
+let env.std.math
+
+let {pub} component := (
+  z      : u32,
+  amount : f64,
+)
+
+let {pub} composition_info := (
+  atomic_fractions       : vec f64,
+  mass_fractions         : vec f64,
+  molar_mass_g_mol       : f64,
+  mixing_entropy_j_mol_k : f64,
+)
+
+let scratch := arena 4294967295
+
+// Build a component from an element symbol (e.g., "Fe") and positive amount.
+let {pub} part : str -> f64 -> result component problem :=
+  | sym amt -> match from_symbol sym with
+    | err e -> err e
+    | ok el -> match is_finite amt ∧ 0.0 < amt with
+      | true  -> ok (component (z := el.z, amount := amt))
+      | false -> err invalid_input
+
+// Analyze a stoichiometry given one positive coefficient per distinct element.
+let {pub} composition :
+  ref (slice component) -> result composition_info problem / alloc, fail oom :=
+  | parts when 1 ≤ slice.len parts -> (
+    let masses := mut (vec.empty_in scratch ());
+    match collect_masses 0 parts 0.0 0.0 masses with
+      | err e -> err e
+      | ok (total_n, total_mass) -> (
+        let at_fracs := mut (vec.empty_in scratch ());
+        let wt_fracs := mut (vec.empty_in scratch ());
+        let entropy_sum := fill_fractions 0 parts (vec.view masses) total_n total_mass 0.0 at_fracs wt_fracs;
+        ok (composition_info (
+          atomic_fractions       := at_fracs,
+          mass_fractions         := wt_fracs,
+          molar_mass_g_mol       := total_mass,
+          mixing_entropy_j_mol_k := (0.0 - gas_constant_r) * entropy_sum
+        ))
+      )
+  )
+  | _ -> err invalid_input
+
+let has_duplicate : u32 -> u32 -> ref (slice component) -> bool :=
+  | j target parts when j < slice.len parts ∧ parts[j].z = target -> true
+  | j target parts when j < slice.len parts -> has_duplicate (j + 1) target parts
+  | _ _ _ -> false
+
+let collect_masses :
+  u32 -> ref (slice component) -> f64 -> f64 -> mut {r} (vec f64) ->
+    result (f64, f64) problem / alloc, fail oom, state r :=
+  | i parts acc_n acc_m masses when i < slice.len parts -> (
+    let p := parts[i];
+    match is_finite p.amount ∧ 0.0 < p.amount with
+      | false -> err invalid_input
+      | true  -> match has_duplicate (i + 1) p.z parts with
+        | true  -> err duplicate_element
+        | false -> match from_z p.z with
+          | err e -> err e
+          | ok el -> (
+            let m := p.amount * el.atomic_weight;
+            push_f64 m masses;
+            collect_masses (i + 1) parts (acc_n + p.amount) (acc_m + m) masses
+          )
+  )
+  | _ _ acc_n acc_m _ -> ok (acc_n, acc_m)
+
+let fill_fractions :
+  u32 -> ref (slice component) -> ref (slice f64) -> f64 -> f64 -> f64 ->
+    mut {a} (vec f64) -> mut {b} (vec f64) -> f64 / alloc, fail oom, state a, state b :=
+  | i parts masses total_n total_m acc_s at_fracs wt_fracs
+    when i < slice.len parts ∧ i < slice.len masses -> (
+      let x := parts[i].amount / total_n;
+      let w := masses[i] / total_m;
+      push_f64 x at_fracs;
+      push_f64 w wt_fracs;
+      fill_fractions (i + 1) parts masses total_n total_m (acc_s + x * math.log x) at_fracs wt_fracs
+    )
+  | _ _ _ _ _ acc_s _ _ -> acc_s
+
+let push_f64 : f64 -> mut {r} (vec f64) -> () / alloc, fail oom, state r :=
+  | v xs -> match vec.push v xs with
+    | ok _  -> ()
+    | err _ -> fail (oom ())

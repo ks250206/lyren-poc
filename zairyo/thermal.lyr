@@ -1,0 +1,81 @@
+// zairyo.thermal: thermal analysis — Kissinger activation energy from DSC/TGA
+// heating runs and polymer crystallinity percentage.
+let env.core.(
+  array.(slice, vec),
+  bool.(false, true),
+  effect.(fail, state),
+  failure.(oom),
+  mem.(alloc, arena, mut, ref),
+  num.(f64, u32),
+  result.(err, ok, result),
+)
+let env.package.(
+  constants.(abs_f64, gas_constant_r, is_finite),
+  problem.(degenerate_fit, invalid_input, length_mismatch, problem, too_few_points),
+  regression.(fit_line, line),
+)
+let env.std.math
+
+let {pub} kissinger_fit := (
+  activation_kj_mol : f64,
+  fit               : line,
+)
+
+let scratch := arena 4294967295
+
+// Fit ln(beta / T^2) against 1 / T from three or more runs.
+// Heating rates in K/min, peak temperatures in K.
+let {pub} kissinger :
+  ref (slice f64) -> ref (slice f64) -> result kissinger_fit problem / alloc, fail oom :=
+  | rates peaks when slice.len rates = slice.len peaks ∧ 3 ≤ slice.len peaks -> (
+    let xs := mut (vec.empty_in scratch ());
+    let ys := mut (vec.empty_in scratch ());
+    match fill_kissinger 0 rates peaks xs ys with
+      | err e -> err e
+      | ok () -> match fit_line (vec.view xs) (vec.view ys) with
+        | err e  -> err e
+        | ok fit -> (
+          let ea := (0.0 - fit.slope) * (gas_constant_r / 1000.0);
+          match is_finite ea ∧ 0.0 < ea with
+            | false -> err degenerate_fit
+            | true  -> ok (kissinger_fit (activation_kj_mol := ea, fit := fit))
+        )
+  )
+  | rates peaks when slice.len rates < slice.len peaks ∨ slice.len peaks < slice.len rates ->
+    err length_mismatch
+  | _ _ -> err too_few_points
+
+let fill_kissinger :
+  u32 -> ref (slice f64) -> ref (slice f64) -> mut {a} (vec f64) -> mut {b} (vec f64) ->
+    result () problem / alloc, fail oom, state a, state b :=
+  | i rates peaks xs ys when i < slice.len rates ∧ i < slice.len peaks -> (
+    let r := rates[i];
+    let t := peaks[i];
+    match (0.0 < t) ∧ is_finite t ∧ (0.0 < r) ∧ is_finite r with
+      | false -> err invalid_input
+      | true  -> (
+        push_f64 (1.0 / t) xs;
+        push_f64 (math.log r - 2.0 * math.log t) ys;
+        fill_kissinger (i + 1) rates peaks xs ys
+      )
+  )
+  | _ _ _ _ _ -> ok ()
+
+let push_f64 : f64 -> mut {r} (vec f64) -> () / alloc, fail oom, state r :=
+  | v xs -> match vec.push v xs with
+    | ok _  -> ()
+    | err _ -> fail (oom ())
+
+// Crystallinity percentage from melting enthalpy, 100%-crystalline reference,
+// and cold crystallization enthalpy (all in J/g).
+let {pub} crystallinity_percent : f64 -> f64 -> f64 -> result f64 problem :=
+  | fusion reference cold_cryst -> (
+    let valid :=
+      is_finite reference
+        ∧ (0.0 < reference)
+        ∧ is_finite fusion
+        ∧ is_finite cold_cryst;
+    match valid with
+      | true  -> ok (100.0 * (abs_f64 fusion - abs_f64 cold_cryst) / reference)
+      | false -> err invalid_input
+  )

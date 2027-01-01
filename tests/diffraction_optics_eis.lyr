@@ -1,0 +1,179 @@
+// Test suite 1: regression, XRD, optics, and EIS.
+let env.core.(
+  array.(array, slice, vec),
+  num.(f64),
+  option.(none),
+  result.(err, ok),
+)
+let env.deps.zairyo.(
+  constants.(close_f64, deg_to_rad, rad_to_deg),
+  eis.(capacitor, fit_rc, impedance, parallel, resistor, row, series, simulate, warburg),
+  optics.(
+    absorption_coeff_cm1,
+    direct,
+    ev_to_wavelength_nm,
+    kubelka_munk,
+    nk_to_epsilon,
+    photon_ev,
+    tauc,
+    transmittance_to_absorbance,
+  ),
+  problem.(describe),
+  regression.(fit_line, predict),
+  xrd.(
+    cu_ka1,
+    gaussian,
+    gaussian_profile,
+    lorentzian,
+    lorentz_polarization,
+    omega_2theta_to_q,
+    peak,
+    q_to_omega_2theta,
+    scherrer_nm,
+    voigt_approx,
+    williamson_hall,
+    correct_instrumental_fwhm,
+  ),
+)
+let env.std.(math, math.angle, testing.(expect, it, suite))
+
+let synthetic_peak : f64 -> peak :=
+  | angle_deg -> (
+    let theta := deg_to_rad (angle_deg / 2.0);
+    let beta := (0.9 * 1.54056 / 500.0 + 0.004 * angle.sin theta) / angle.cos theta;
+    peak (
+      two_theta_deg  := angle_deg,
+      fwhm_deg       := math.hypot (rad_to_deg beta) 0.1,
+      instrument_deg := 0.1
+    )
+  )
+
+let main :=
+  | () -> with suite
+    with it "regression fits an exact line and rejects constant x"
+      let xs : array f64 3 := [1.0, 2.0, 3.0]
+      let ys : array f64 3 := [3.0, 5.0, 7.0]
+      match fit_line xs[0..3] ys[0..3] with
+        | ok fit -> (
+          expect "${close_f64 1e-12 2.0 fit.slope}" "true";
+          expect "${close_f64 1e-12 1.0 fit.intercept}" "true";
+          expect "${close_f64 1e-12 0.0 fit.rms}" "true";
+          expect "${close_f64 1e-12 9.0 (predict fit 4.0)}" "true"
+        )
+        | err e -> expect "${describe e}" "ok"
+      let flat : array f64 2 := [2.0, 2.0]
+      match fit_line flat[0..2] ys[0..2] with
+        | err _ -> expect "rejected" "rejected"
+        | ok _  -> expect "ok" "err"
+
+    with it "XRD Scherrer matches zairyo README (35.9 nm) and rejects width <= instrument"
+      let r := cu_ka1 ()
+      let pk := peak (two_theta_deg := 30.0, fwhm_deg := 0.25, instrument_deg := 0.10)
+      match scherrer_nm pk r with
+        | ok size -> expect "${close_f64 0.1 35.9 size}" "true"
+        | err e   -> expect "${describe e}" "ok"
+      let bad := peak (two_theta_deg := 30.0, fwhm_deg := 0.1, instrument_deg := 0.1)
+      match scherrer_nm bad r with
+        | err _ -> expect "rejected" "rejected"
+        | ok _  -> expect "ok" "err"
+
+    with it "XRD Williamson-Hall recovers 50 nm size and 0.001 microstrain"
+      let r := cu_ka1 ()
+      let peaks : array peak 4 := [
+        synthetic_peak 20.0,
+        synthetic_peak 40.0,
+        synthetic_peak 60.0,
+        synthetic_peak 80.0,
+      ]
+      match williamson_hall peaks[0..4] r with
+        | ok wh -> (
+          expect "${close_f64 1e-10 50.0 wh.size_nm}" "true";
+          expect "${close_f64 1e-12 0.001 wh.microstrain}" "true"
+        )
+        | err e -> expect "${describe e}" "ok"
+      expect "${close_f64 1e-12 0.15 (correct_instrumental_fwhm 0.25 0.10 lorentzian)}" "true"
+      expect "${close_f64 1e-12 0.21 (correct_instrumental_fwhm 0.25 0.10 voigt_approx)}" "true"
+      expect "${close_f64 1e-12 0.25 (correct_instrumental_fwhm 0.25 0.0 gaussian)}" "true"
+
+    with it "XRD goniometer Q-space round-trip, LP factor, and Gaussian profile"
+      match omega_2theta_to_q 18.0 40.0 1.54056 with
+        | ok (qx, qz) -> match q_to_omega_2theta qx qz 1.54056 with
+          | ok (w, tt) -> (
+            expect "${close_f64 1e-10 18.0 w}" "true";
+            expect "${close_f64 1e-10 40.0 tt}" "true"
+          )
+          | err e -> expect "${describe e}" "ok"
+        | err e -> expect "${describe e}" "ok"
+      match lorentz_polarization 60.0 none with
+        | ok lp -> expect "${0.0 < lp}" "true"
+        | err e -> expect "${describe e}" "ok"
+      match gaussian_profile 0.0 0.2 with
+        | ok g0 -> expect "${close_f64 1e-6 4.697186393498256 g0}" "true"
+        | err e -> expect "${describe e}" "ok"
+
+    with it "optics Tauc direct gap, photon energy, Kubelka-Munk, and dielectric function"
+      let energies : array f64 4 := [2.0, 3.0, 4.0, 5.0]
+      let alpha : array f64 4 := [
+        math.sqrt 0.5 / 2.0,
+        math.sqrt 1.5 / 3.0,
+        math.sqrt 2.5 / 4.0,
+        math.sqrt 3.5 / 5.0,
+      ]
+      match tauc energies[0..4] alpha[0..4] direct with
+        | ok res -> expect "${close_f64 1e-12 1.5 res.gap_ev}" "true"
+        | err e  -> expect "${describe e}" "ok"
+      match photon_ev 500.0e-9 with
+        | ok ev -> (
+          expect "${close_f64 1e-6 2.479684 ev}" "true";
+          match ev_to_wavelength_nm ev with
+            | ok wl -> expect "${close_f64 1e-9 500.0 wl}" "true"
+            | err e -> expect "${describe e}" "ok"
+        )
+        | err e -> expect "${describe e}" "ok"
+      match kubelka_munk 0.5 with
+        | ok km -> expect "${close_f64 1e-12 0.25 km}" "true"
+        | err e -> expect "${describe e}" "ok"
+      match kubelka_munk 0.0 with
+        | err _ -> expect "rejected" "rejected"
+        | ok _  -> expect "ok" "err"
+      match transmittance_to_absorbance 0.1 with
+        | ok a  -> expect "${close_f64 1e-12 1.0 a}" "true"
+        | err e -> expect "${describe e}" "ok"
+      match absorption_coeff_cm1 1.0 0.5 with
+        | ok al -> expect "${close_f64 1e-9 4.605170186 al}" "true"
+        | err e -> expect "${describe e}" "ok"
+      let eps := nk_to_epsilon 2.0 1.0
+      expect "${close_f64 1e-12 3.0 eps.re}" "true"
+      expect "${close_f64 1e-12 4.0 eps.im}" "true"
+
+    with it "EIS simulates parallel RC and recovers exact Rs, Rp, C via fit_rc"
+      let rc := series (resistor 10.0, parallel (resistor 50.0, capacitor 1.0e-3))
+      let freqs : array f64 4 := [1.0, 3.0, 10.0, 100.0]
+      match simulate rc freqs[0..4] with
+        | ok pts -> (
+          let view := vec.view pts;
+          expect "${slice.len view}" "4";
+          match slice.len view with
+            | n when 4 ≤ n -> (
+              expect "${0.0 < view[0].nyquist_y_ohm}" "true";
+              let rows : array row 4 := [
+                row (frequency_hz := view[0].frequency_hz, real_ohm := view[0].real_ohm, imag_ohm := view[0].imag_ohm),
+                row (frequency_hz := view[1].frequency_hz, real_ohm := view[1].real_ohm, imag_ohm := view[1].imag_ohm),
+                row (frequency_hz := view[2].frequency_hz, real_ohm := view[2].real_ohm, imag_ohm := view[2].imag_ohm),
+                row (frequency_hz := view[3].frequency_hz, real_ohm := view[3].real_ohm, imag_ohm := view[3].imag_ohm),
+              ];
+              match fit_rc rows[0..4] with
+                | ok fit -> (
+                  expect "${close_f64 1e-10 10.0 fit.series_ohm}" "true";
+                  expect "${close_f64 1e-10 50.0 fit.parallel_ohm}" "true";
+                  expect "${close_f64 1e-12 1.0e-3 fit.capacitance_f}" "true";
+                  expect "${close_f64 1e-12 0.0 fit.rms_ohm}" "true"
+                )
+                | err e -> expect "${describe e}" "ok"
+            )
+            | _ -> expect "short" "4"
+        )
+        | err e -> expect "${describe e}" "ok"
+      match impedance (warburg 10.0) 1.0 with
+        | ok zw -> expect "${close_f64 1e-12 zw.re (0.0 - zw.im)}" "true"
+        | err e -> expect "${describe e}" "ok"

@@ -1,0 +1,66 @@
+// zairyo.afm: atomic force microscopy — surface roughness statistics (mean, Sa, Sq, Sz).
+let env.core.(
+  array.(slice),
+  bool.(false, true),
+  mem.(ref),
+  num.(f64, u32, u64),
+  result.(err, ok, result),
+)
+let env.package.(
+  constants.(abs_f64, is_finite, max_f64, min_f64),
+  problem.(non_finite, overflow, problem, too_few_points),
+)
+let env.std.(math, num.f64)
+
+let {pub} roughness_info := (
+  mean_nm : f64,
+  sa_nm   : f64,
+  sq_nm   : f64,
+  sz_nm   : f64,
+)
+
+// Mean, Sa (arithmetic average), Sq (RMS), and Sz (peak-to-valley) roughness in nm
+// for a flattened, pre-leveled height map.
+let {pub} roughness : ref (slice f64) -> result roughness_info problem :=
+  | heights when 1 ≤ slice.len heights ->
+    match scan_bounds 0 heights[0] heights[0] 0.0 heights with
+      | err e -> err e
+      | ok (low, high, total) -> (
+        let span := high - low;
+        match is_finite span with
+          | false -> err overflow
+          | true  -> (
+            let nf := f64.of_u64 (u64 (slice.len heights));
+            let mean := total / nf;
+            let (abs_sum, sq_sum) := scan_deviations 0 mean 0.0 0.0 heights;
+            let sa := abs_sum / nf;
+            let sq := math.sqrt (sq_sum / nf);
+            match is_finite sa ∧ is_finite sq with
+              | false -> err overflow
+              | true  -> ok (roughness_info (
+                mean_nm := mean,
+                sa_nm   := sa,
+                sq_nm   := sq,
+                sz_nm   := span
+              ))
+          )
+      )
+  | _ -> err too_few_points
+
+let scan_bounds :
+  u32 -> f64 -> f64 -> f64 -> ref (slice f64) -> result (f64, f64, f64) problem :=
+  | i low high acc hs when i < slice.len hs -> (
+    let h := hs[i];
+    match is_finite h with
+      | false -> err non_finite
+      | true  -> scan_bounds (i + 1) (min_f64 low h) (max_f64 high h) (acc + h) hs
+  )
+  | _ low high acc _ -> ok (low, high, acc)
+
+let scan_deviations :
+  u32 -> f64 -> f64 -> f64 -> ref (slice f64) -> (f64, f64) :=
+  | i mean abs_acc sq_acc hs when i < slice.len hs -> (
+    let d := abs_f64 (hs[i] - mean);
+    scan_deviations (i + 1) mean (abs_acc + d) (sq_acc + d * d) hs
+  )
+  | _ _ abs_acc sq_acc _ -> (abs_acc, sq_acc)

@@ -1,0 +1,82 @@
+// zairyo.constants: SI defining physical constants (CODATA 2018 / SI 2019)
+// and numeric helper functions for materials science calculations.
+let env.core.(
+  arith.(bits, ieee),
+  bool.(bool),
+  num.(f64),
+)
+let env.std.math
+
+// Planck constant in J*s (exact SI 2019).
+let {pub} planck_h : f64 := 6.62607015e-34
+
+// Speed of light in vacuum in m/s (exact SI).
+let {pub} speed_of_light_c : f64 := 299792458.0
+
+// Elementary charge in C (exact SI 2019).
+let {pub} elementary_charge_e : f64 := 1.602176634e-19
+
+// Boltzmann constant in J/K (exact SI 2019).
+let {pub} boltzmann_kb : f64 := 1.380649e-23
+
+// Avogadro constant in mol^-1 (exact SI 2019).
+let {pub} avogadro_na : f64 := 6.02214076e23
+
+// Molar gas constant R = N_A * k_B in J/(mol*K).
+let {pub} gas_constant_r : f64 := 8.31446261815324
+
+// Faraday constant F = N_A * e in C/mol.
+let {pub} faraday_f : f64 := 96485.33212331001
+
+// Electron rest mass in kg (CODATA 2018).
+let {pub} electron_mass_me : f64 := 9.1093837015e-31
+
+// h*c/e in eV*nm.
+let {pub} hc_ev_nm : f64 := 1239.8419843320026
+
+// Conversion factor from eV/atom to kJ/mol.
+let {pub} ev_to_kj_mol : f64 := 96.4853321233
+
+// Natural logarithm of 10.
+let {pub} ln10 : f64 := 2.302585092994046
+
+// Full turn 2 * pi.
+let {pub} tau : f64 := 6.283185307179586
+
+// IEEE 754 epsilon for f64 (2^-52).
+let {pub} f64_epsilon : f64 := 0x1p-52
+
+// True when x is neither infinite nor NaN.
+let {pub} is_finite : f64 -> bool :=
+  | x -> (bits.u64 x << 1) < 0xffe0000000000000
+
+// Absolute value of an f64 by clearing its sign bit.
+let {pub} abs_f64 : f64 -> f64 :=
+  | x -> bits.f64 (bits.u64 x & 0x7fffffffffffffff)
+
+// Larger of two finite f64 values.
+let {pub} max_f64 : f64 -> f64 -> f64 :=
+  | a b when a < b -> b
+  | a _            -> a
+
+// Smaller of two finite f64 values.
+let {pub} min_f64 : f64 -> f64 -> f64 :=
+  | a b when b < a -> b
+  | a _            -> a
+
+// Degrees to radians.
+let {pub} deg_to_rad : f64 -> f64 :=
+  | deg -> deg * (math.pi / 180.0)
+
+// Radians to degrees.
+let {pub} rad_to_deg : f64 -> f64 :=
+  | rad -> rad * (180.0 / math.pi)
+
+// IEEE 754 equality helper.
+let {pub} eq_f64 : f64 -> f64 -> bool :=
+  | a b -> ieee.equal a b
+
+// True when |found - expected| <= tol and both values are finite.
+let {pub} close_f64 : f64 -> f64 -> f64 -> bool :=
+  | tol expected found ->
+    is_finite found ∧ is_finite expected ∧ (abs_f64 (found - expected) ≤ tol)

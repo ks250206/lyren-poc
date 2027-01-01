@@ -1,0 +1,259 @@
+// zairyo.eis: electrochemical impedance spectroscopy — equivalent circuit
+// evaluation over env.std.num.complex, spectrum simulation, and centered
+// least-squares RC semicircle fitting.
+let env.core.(
+  array.(slice, vec),
+  bool.(bool, false, true),
+  effect.(fail, state),
+  failure.(oom),
+  mem.(alloc, arena, mut, ref),
+  num.(f64, u32, u64),
+  result.(err, ok, result),
+)
+let env.package.(
+  constants.(abs_f64, eq_f64, f64_epsilon, is_finite, rad_to_deg, tau),
+  problem.(degenerate_fit, invalid_input, non_finite, non_monotonic, problem, singular_value, too_few_points),
+)
+let env.std.(math, math.angle, num.complex, num.complex.(complex), num.f64)
+
+let {pub} row := (
+  frequency_hz : f64,
+  real_ohm     : f64,
+  imag_ohm     : f64,
+)
+
+let {pub} point := (
+  frequency_hz  : f64,
+  real_ohm      : f64,
+  imag_ohm      : f64,
+  nyquist_y_ohm : f64,
+  magnitude_ohm : f64,
+  phase_deg     : f64,
+)
+
+let {pub} rc_fit := (
+  series_ohm    : f64,
+  parallel_ohm  : f64,
+  capacitance_f : f64,
+  peak_hz       : f64,
+  rms_ohm       : f64,
+)
+
+// Recursive equivalent circuit ADT.
+let {pub} circuit := (
+  | resistor  f64
+  | capacitor f64
+  | inductor  f64
+  | cpe       (f64, f64)
+  | warburg   f64
+  | series    (circuit, circuit)
+  | parallel  (circuit, circuit)
+)
+
+let scratch := arena 4294967295
+
+// Evaluate circuit impedance Z(f) in Ohms at frequency f in Hz.
+let {pub} impedance : ref circuit -> f64 -> result complex problem :=
+  | c freq_hz -> (
+    let omega := tau * freq_hz;
+    match is_finite omega ∧ 0.0 < omega with
+      | false -> err invalid_input
+      | true  -> eval_circuit c omega
+  )
+
+let eval_circuit : ref circuit -> f64 -> result complex problem :=
+  | c omega -> match c with
+    | resistor r -> match is_finite r ∧ 0.0 < r with
+      | true  -> ok (complex.of r 0.0)
+      | false -> err invalid_input
+    | capacitor cap -> match is_finite cap ∧ 0.0 < cap with
+      | true  -> ok (complex.of 0.0 (0.0 - 1.0 / (omega * cap)))
+      | false -> err invalid_input
+    | inductor l -> match is_finite l ∧ 0.0 < l with
+      | true  -> ok (complex.of 0.0 (omega * l))
+      | false -> err invalid_input
+    | cpe (q, alpha) ->
+      match is_finite q ∧ 0.0 < q ∧ is_finite alpha ∧ 0.0 ≤ alpha ∧ alpha ≤ 1.0 with
+        | false -> err invalid_input
+        | true  -> (
+          let mag := 1.0 / (q * (omega |> math.power alpha));
+          let phi := (0.0 - alpha) * (0.5 * math.pi);
+          ok (complex.of (mag * angle.cos phi) (mag * angle.sin phi))
+        )
+    | warburg sigma -> match is_finite sigma ∧ 0.0 < sigma with
+      | true  -> (
+        let scale := sigma / math.sqrt omega;
+        ok (complex.of scale (0.0 - scale))
+      )
+      | false -> err invalid_input
+    | series (a, b) -> match (eval_circuit a omega, eval_circuit b omega) with
+      | (ok za, ok zb) -> ok (za |> complex.plus zb)
+      | (err e, _)     -> err e
+      | (_, err e)     -> err e
+    | parallel (a, b) -> match (eval_circuit a omega, eval_circuit b omega) with
+      | (ok za, ok zb) -> (
+        let denom := za |> complex.plus zb;
+        let z := (za |> complex.times zb) |> complex.over denom;
+        match is_finite z.re ∧ is_finite z.im with
+          | true  -> ok z
+          | false -> err singular_value
+      )
+      | (err e, _)     -> err e
+      | (_, err e)     -> err e
+
+let make_point : f64 -> ref complex -> result point problem :=
+  | freq z -> (
+    let mag := complex.size z;
+    match is_finite z.re ∧ is_finite z.im ∧ is_finite mag ∧ 0.0 < mag with
+      | false -> err non_finite
+      | true  -> ok (point (
+        frequency_hz  := freq,
+        real_ohm      := z.re,
+        imag_ohm      := z.im,
+        nyquist_y_ohm := 0.0 - z.im,
+        magnitude_ohm := mag,
+        phase_deg     := rad_to_deg (complex.direction z)
+      ))
+  )
+
+// Simulate an equivalent circuit at two or more frequencies (Hz).
+let {pub} simulate :
+  ref circuit -> ref (slice f64) -> result (vec point) problem / alloc, fail oom :=
+  | c freqs when 2 ≤ slice.len freqs -> (
+    let out := mut (vec.empty_in scratch ());
+    match sim_step 0 c freqs out with
+      | err e -> err e
+      | ok () -> ok out
+  )
+  | _ _ -> err too_few_points
+
+let sim_step :
+  u32 -> ref circuit -> ref (slice f64) -> mut {r} (vec point) ->
+    result () problem / alloc, fail oom, state r :=
+  | i c freqs out when i < slice.len freqs -> match impedance c freqs[i] with
+    | err e -> err e
+    | ok z  -> match make_point freqs[i] z with
+      | err e -> err e
+      | ok pt -> (
+        push_point pt out;
+        sim_step (i + 1) c freqs out
+      )
+  | _ _ _ _ -> ok ()
+
+let push_point : point -> mut {r} (vec point) -> () / alloc, fail oom, state r :=
+  | pt xs -> match vec.push pt xs with
+    | ok _  -> ()
+    | err _ -> fail (oom ())
+
+// Fit Rs + Rp / (1 + j * f / fp) by centered least squares on real = Rs + fp * (-imag / f).
+let {pub} fit_rc : ref (slice row) -> result rc_fit problem :=
+  | rows when 3 ≤ slice.len rows -> match validate_rows (slice.len rows) 0.0 false rows with
+    | err e -> err e
+    | ok () -> fit_validated rows
+  | _ -> err too_few_points
+
+let validate_rows : u32 -> f64 -> bool -> ref (slice row) -> result () problem :=
+  | 0 _ _ _ -> ok ()
+  | left prev inc rows when left ≤ slice.len rows -> (
+    let i := slice.len rows - left;
+    let r := rows[i];
+    let f := r.frequency_hz;
+    let mag := math.hypot r.real_ohm r.imag_ohm;
+    let ok_val := is_finite f ∧ 0.0 < f ∧ is_finite mag ∧ 0.0 < mag;
+    match ok_val with
+      | false -> err invalid_input
+      | true  -> match i with
+        | 0 -> validate_rows (left - 1) f false rows
+        | 1 -> match eq_f64 f prev with
+          | true  -> err non_monotonic
+          | false -> validate_rows (left - 1) f (prev < f) rows
+        | _ -> (
+          let mono := match inc with
+            | true  -> prev < f
+            | false -> f < prev;
+          match mono with
+            | false -> err non_monotonic
+            | true  -> validate_rows (left - 1) f inc rows
+        )
+  )
+  | _ _ _ _ -> ok ()
+
+let fit_validated : ref (slice row) -> result rc_fit problem :=
+  | rows -> (
+    let nf := f64.of_u64 (u64 (slice.len rows));
+    let (sum_x, sum_u) := rc_sums 0 0.0 0.0 rows;
+    let mx := sum_x / nf;
+    let mu := sum_u / nf;
+    let (cov, var) := rc_cov 0 mx mu 0.0 0.0 rows;
+    match is_finite var ∧ 0.0 < var with
+      | false -> err degenerate_fit
+      | true  -> fit_from_peak rows nf mx mu (cov / var)
+  )
+
+let clamp_nonneg : f64 -> f64 :=
+  | x when x < 0.0 -> 0.0
+  | x              -> x
+
+let fit_from_peak : ref (slice row) -> f64 -> f64 -> f64 -> f64 -> result rc_fit problem :=
+  | rows nf mx mu peak when is_finite peak ∧ 0.0 < peak -> (
+    let intercept := mx - peak * mu;
+    let floor_tol := (0.0 - 16.0) * f64_epsilon * abs_f64 mx;
+    match is_finite intercept ∧ floor_tol ≤ intercept with
+      | false -> err degenerate_fit
+      | true  -> fit_from_series rows nf (clamp_nonneg intercept) peak
+  )
+  | _ _ _ _ _ -> err degenerate_fit
+
+let fit_from_series : ref (slice row) -> f64 -> f64 -> f64 -> result rc_fit problem :=
+  | rows nf series_r peak -> (
+    let rp := rc_rp_sum 0 series_r peak 0.0 rows / nf;
+    match is_finite rp ∧ 0.0 < rp with
+      | false -> err degenerate_fit
+      | true  -> (
+        let cap := 1.0 / (tau * peak * rp);
+        let err_sq := rc_err_sum 0 series_r rp peak 0.0 rows;
+        let rms := math.sqrt (err_sq / nf);
+        match is_finite cap ∧ 0.0 < cap ∧ is_finite rms with
+          | false -> err degenerate_fit
+          | true  -> ok (rc_fit (
+            series_ohm    := series_r,
+            parallel_ohm  := rp,
+            capacitance_f := cap,
+            peak_hz       := peak,
+            rms_ohm       := rms
+          ))
+      )
+  )
+
+let rc_sums : u32 -> f64 -> f64 -> ref (slice row) -> (f64, f64) :=
+  | i sx su rows when i < slice.len rows -> (
+    let r := rows[i];
+    rc_sums (i + 1) (sx + r.real_ohm) (su - r.imag_ohm / r.frequency_hz) rows
+  )
+  | _ sx su _ -> (sx, su)
+
+let rc_cov : u32 -> f64 -> f64 -> f64 -> f64 -> ref (slice row) -> (f64, f64) :=
+  | i mx mu cov var rows when i < slice.len rows -> (
+    let r := rows[i];
+    let du := (0.0 - r.imag_ohm / r.frequency_hz) - mu;
+    rc_cov (i + 1) mx mu (cov + (r.real_ohm - mx) * du) (var + du * du) rows
+  )
+  | _ _ _ cov var _ -> (cov, var)
+
+let rc_rp_sum : u32 -> f64 -> f64 -> f64 -> ref (slice row) -> f64 :=
+  | i rs peak acc rows when i < slice.len rows -> (
+    let r := rows[i];
+    rc_rp_sum (i + 1) rs peak (acc + (r.real_ohm - rs - r.imag_ohm * (r.frequency_hz / peak))) rows
+  )
+  | _ _ _ acc _ -> acc
+
+let rc_err_sum : u32 -> f64 -> f64 -> f64 -> f64 -> ref (slice row) -> f64 :=
+  | i rs rp peak acc rows when i < slice.len rows -> (
+    let r := rows[i];
+    let denom := complex.of 1.0 (r.frequency_hz / peak);
+    let branch := complex.of rp 0.0 |> complex.over denom;
+    let model := complex.of rs 0.0 |> complex.plus branch;
+    let delta := complex.size (complex.of r.real_ohm r.imag_ohm |> complex.less model);
+    rc_err_sum (i + 1) rs rp peak (acc + delta * delta) rows
+  )
+  | _ _ _ _ acc _ -> acc

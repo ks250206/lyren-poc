@@ -1,0 +1,79 @@
+let env.std.build.(full, lib, package)
+
+let constants   := lib (name := "constants")
+
+let problem     := lib (name := "problem")
+
+let regression  := lib (name := "regression",  deps := [constants, problem])
+
+let elements    := lib (name := "elements",    deps := [problem])
+
+let composition := lib (name := "composition", deps := [constants, elements, problem])
+
+let crystal     := lib (name := "crystal",     deps := [constants, elements, problem])
+
+let xrd         := lib (name := "xrd",         deps := [constants, problem, regression])
+
+let optics      := lib (name := "optics",      deps := [constants, problem, regression])
+
+let eis         := lib (name := "eis",         deps := [constants, problem])
+
+let pressure    := lib (name := "pressure",    deps := [constants, problem])
+
+let thermal     := lib (name := "thermal",     deps := [constants, problem, regression])
+
+let sorption    := lib (name := "sorption",    deps := [constants, problem, regression])
+
+let electrochem := lib (name := "electrochem", deps := [constants, problem, regression])
+
+let thermo      := lib (name := "thermo",      deps := [constants, problem])
+
+let kinetics    := lib (name := "kinetics",    deps := [constants, problem, regression])
+
+let reliability := lib (name := "reliability", deps := [constants, problem])
+
+let mechanics   := lib (name := "mechanics",   deps := [constants, problem, regression])
+
+let tem         := lib (name := "tem",         deps := [constants, problem])
+
+let afm         := lib (name := "afm",         deps := [constants, problem])
+
+let sem         := lib (name := "sem",         deps := [problem])
+
+let xrr         := lib (name := "xrr",         deps := [constants, problem])
+
+let raman       := lib (name := "raman",       deps := [constants, problem])
+
+let xafs        := lib (name := "xafs",        deps := [constants, problem])
+
+let discovery   := lib (name := "discovery",   deps := [constants, problem])
+
+let {pub} zairyo := package (
+  targets := [
+    constants,
+    problem,
+    regression,
+    elements,
+    composition,
+    crystal,
+    xrd,
+    optics,
+    eis,
+    pressure,
+    thermal,
+    sorption,
+    electrochem,
+    thermo,
+    kinetics,
+    reliability,
+    mechanics,
+    tem,
+    afm,
+    sem,
+    xrr,
+    raman,
+    xafs,
+    discovery,
+  ],
+  dialect := full,
+)

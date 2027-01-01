@@ -1,0 +1,71 @@
+// zairyo.sem: scanning electron microscopy — Otsu optimal thresholding for 8-bit grayscale.
+let env.core.(
+  array.(slice, vec),
+  bool.(false, true),
+  effect.(fail, state),
+  failure.(oom),
+  mem.(alloc, arena, mut, ref),
+  num.(f64, u32, u64, u8),
+  result.(err, ok, result),
+)
+let env.package.problem.(degenerate_fit, problem, too_few_points)
+let env.std.num.f64
+
+let scratch := arena 4294967295
+
+// Otsu's between-class variance threshold on 8-bit grayscale pixels.
+// Foreground is strictly above the returned threshold.
+let {pub} otsu : ref (slice u8) -> result u8 problem / alloc, fail oom :=
+  | pixels when 2 ≤ slice.len pixels -> (
+    let hist := mut (vec.empty_in scratch ());
+    init_hist 256 hist;
+    let total := fill_hist 0 0.0 pixels hist;
+    let n_f := f64.of_u64 (u64 (slice.len pixels));
+    let (best_var, best_thr) :=
+      search_threshold 0 0.0 0.0 (0.0 - 1.0) 0 n_f total (vec.view hist);
+    match best_var < 0.0 with
+      | true  -> err degenerate_fit
+      | false -> ok best_thr
+  )
+  | _ -> err too_few_points
+
+let init_hist : u32 -> mut {r} (vec f64) -> () / alloc, fail oom, state r :=
+  | 0 _ -> ()
+  | left hist -> (
+    match vec.push 0.0 hist with
+      | ok _  -> ()
+      | err _ -> fail (oom ());
+    init_hist (left - 1) hist
+  )
+
+let fill_hist :
+  u32 -> f64 -> ref (slice u8) -> mut {r} (vec f64) -> f64 / state r :=
+  | i total pixels hist when i < slice.len pixels -> (
+    let px := u32 pixels[i];
+    add_bin px hist;
+    fill_hist (i + 1) (total + f64.of_u64 (u64 px)) pixels hist
+  )
+  | _ total _ _ -> total
+
+let add_bin : u32 -> mut {r} (vec f64) -> () / state r :=
+  | idx hist when idx < vec.len hist -> (hist[idx] := hist[idx] + 1.0;)
+  | _ _ -> ()
+
+let search_threshold :
+  u32 -> f64 -> f64 -> f64 -> u8 -> f64 -> f64 -> ref (slice f64) -> (f64, u8) :=
+  | i count sum best thr n_f total hist when i < 255 ∧ i < slice.len hist -> (
+    let h := hist[i];
+    let next_count := count + h;
+    let next_sum := sum + h * f64.of_u64 (u64 i);
+    let rest := n_f - next_count;
+    match 0.0 < next_count ∧ 0.0 < rest with
+      | false -> search_threshold (i + 1) next_count next_sum best thr n_f total hist
+      | true  -> (
+        let diff := next_sum / next_count - (total - next_sum) / rest;
+        let var := next_count * rest * diff * diff;
+        match best < var with
+          | true  -> search_threshold (i + 1) next_count next_sum var (u8 i) n_f total hist
+          | false -> search_threshold (i + 1) next_count next_sum best thr n_f total hist
+      )
+  )
+  | _ _ _ best thr _ _ _ -> (best, thr)

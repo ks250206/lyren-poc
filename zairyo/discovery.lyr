@@ -1,0 +1,78 @@
+// zairyo.discovery: multi-objective materials screening — Pareto frontier extraction.
+let env.core.(
+  array.(slice, vec),
+  bool.(bool, false, true),
+  effect.(fail, state),
+  failure.(oom),
+  mem.(alloc, arena, mut, ref),
+  num.(f64, u32),
+  result.(err, ok, result),
+)
+let env.package.(
+  constants.(is_finite),
+  problem.(invalid_input, length_mismatch, non_finite, problem),
+)
+
+let scratch := arena 4294967295
+
+// Return stable 0-based indices of non-dominated candidates (ties retained).
+// `values` is a row-major flat slice of length `n_candidates * slice.len maximize`.
+let {pub} pareto :
+  u32 -> ref (slice f64) -> ref (slice bool) -> result (vec u32) problem / alloc, fail oom :=
+  | n values maximize when 1 ≤ slice.len maximize ∧ slice.len values = n * slice.len maximize ->
+    match all_finite 0 values with
+      | false -> err non_finite
+      | true  -> (
+        let m := slice.len maximize;
+        let out := mut (vec.empty_in scratch ());
+        collect_front 0 n m values maximize out;
+        ok out
+      )
+  | _ _ maximize when slice.len maximize = 0 -> err invalid_input
+  | _ _ _ -> err length_mismatch
+
+let all_finite : u32 -> ref (slice f64) -> bool :=
+  | i xs when i < slice.len xs -> match is_finite xs[i] with
+    | true  -> all_finite (i + 1) xs
+    | false -> false
+  | _ _ -> true
+
+let collect_front :
+  u32 -> u32 -> u32 -> ref (slice f64) -> ref (slice bool) -> mut {r} (vec u32) ->
+    () / alloc, fail oom, state r :=
+  | i n m values maximize out when i < n -> (
+    match is_dominated 0 i n m values maximize with
+      | true  -> ()
+      | false -> push_u32 i out;
+    collect_front (i + 1) n m values maximize out
+  )
+  | _ _ _ _ _ _ -> ()
+
+let is_dominated : u32 -> u32 -> u32 -> u32 -> ref (slice f64) -> ref (slice bool) -> bool :=
+  | j i n m values maximize when j < n ∧ j = i -> is_dominated (j + 1) i n m values maximize
+  | j i n m values maximize when j < n -> match dominates 0 j i m false values maximize with
+    | true  -> true
+    | false -> is_dominated (j + 1) i n m values maximize
+  | _ _ _ _ _ _ -> false
+
+// True when candidate j is at least as good as i on every objective and strictly better on >= 1.
+let dominates :
+  u32 -> u32 -> u32 -> u32 -> bool -> ref (slice f64) -> ref (slice bool) -> bool :=
+  | k j i m strict values maximize
+    when k < m ∧ k < slice.len maximize ∧ j * m + k < slice.len values ∧ i * m + k < slice.len values -> (
+      let vj := values[j * m + k];
+      let vi := values[i * m + k];
+      match maximize[k] with
+        | true -> match vj < vi with
+          | true  -> false
+          | false -> dominates (k + 1) j i m (strict ∨ vi < vj) values maximize
+        | false -> match vi < vj with
+          | true  -> false
+          | false -> dominates (k + 1) j i m (strict ∨ vj < vi) values maximize
+    )
+  | _ _ _ _ strict _ _ -> strict
+
+let push_u32 : u32 -> mut {r} (vec u32) -> () / alloc, fail oom, state r :=
+  | v xs -> match vec.push v xs with
+    | ok _  -> ()
+    | err _ -> fail (oom ())

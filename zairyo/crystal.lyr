@@ -1,0 +1,143 @@
+// zairyo.crystal: crystal lattice geometry, interplanar d-spacing, Bragg angle,
+// and theoretical crystallographic density (g/cm^3).
+let env.core.(
+  array.(slice),
+  bool.(false, true),
+  mem.(ref),
+  num.(f64, i32, i64, u32),
+  result.(err, ok, result),
+)
+let env.package.(
+  constants.(avogadro_na, deg_to_rad, is_finite, rad_to_deg),
+  elements.(from_z),
+  problem.(invalid_input, outside_domain, problem),
+)
+let env.std.(math, math.angle, num.f64)
+
+let {pub} lattice := (
+  a         : f64,
+  b         : f64,
+  c         : f64,
+  alpha_deg : f64,
+  beta_deg  : f64,
+  gamma_deg : f64,
+)
+
+let {pub} cell_atom := (
+  z         : u32,
+  occupancy : f64,
+)
+
+let {pub} lattice_new :
+  f64 -> f64 -> f64 -> f64 -> f64 -> f64 -> result lattice problem :=
+  | a b c alpha beta gamma -> (
+    let ok_len := is_finite a ∧ 0.0 < a ∧ is_finite b ∧ 0.0 < b ∧ is_finite c ∧ 0.0 < c;
+    let ok_ang :=
+      (0.0 < alpha) ∧ (alpha < 180.0)
+        ∧ (0.0 < beta) ∧ (beta < 180.0)
+        ∧ (0.0 < gamma) ∧ (gamma < 180.0);
+    match ok_len ∧ ok_ang with
+      | false -> err invalid_input
+      | true  -> (
+        let lat := lattice (
+          a := a, b := b, c := c,
+          alpha_deg := alpha, beta_deg := beta, gamma_deg := gamma
+        );
+        match volume lat with
+          | err e -> err e
+          | ok _  -> ok lat
+      )
+  )
+
+let {pub} cubic : f64 -> result lattice problem :=
+  | a -> lattice_new a a a 90.0 90.0 90.0
+
+// Unit cell volume in A^3 using the general triclinic metric determinant.
+let {pub} volume : ref lattice -> result f64 problem :=
+  | lat -> (
+    let ca := angle.cos (deg_to_rad lat.alpha_deg);
+    let cb := angle.cos (deg_to_rad lat.beta_deg);
+    let cg := angle.cos (deg_to_rad lat.gamma_deg);
+    let disc := 1.0 - ca * ca - cb * cb - cg * cg + 2.0 * ca * cb * cg;
+    match is_finite disc ∧ 0.0 < disc with
+      | false -> err invalid_input
+      | true  -> (
+        let v := lat.a * lat.b * lat.c * math.sqrt disc;
+        match is_finite v ∧ 0.0 < v with
+          | true  -> ok v
+          | false -> err invalid_input
+      )
+  )
+
+// Interplanar spacing d_hkl in Angstroms for general triclinic lattices.
+let {pub} d_spacing : ref lattice -> i32 -> i32 -> i32 -> result f64 problem :=
+  | _ 0 0 0 -> err invalid_input
+  | lat h k l -> match volume lat with
+    | err e -> err e
+    | ok v  -> (
+      let ar := deg_to_rad lat.alpha_deg;
+      let br := deg_to_rad lat.beta_deg;
+      let gr := deg_to_rad lat.gamma_deg;
+      let ca := angle.cos ar;
+      let cb := angle.cos br;
+      let cg := angle.cos gr;
+      let sa := angle.sin ar;
+      let sb := angle.sin br;
+      let sg := angle.sin gr;
+      let s11 := lat.b * lat.b * lat.c * lat.c * sa * sa;
+      let s22 := lat.a * lat.a * lat.c * lat.c * sb * sb;
+      let s33 := lat.a * lat.a * lat.b * lat.b * sg * sg;
+      let s12 := lat.a * lat.b * lat.c * lat.c * (ca * cb - cg);
+      let s23 := lat.a * lat.a * lat.b * lat.c * (cb * cg - ca);
+      let s13 := lat.a * lat.b * lat.b * lat.c * (cg * ca - cb);
+      let hf := f64.of_i64 (i64 h);
+      let kf := f64.of_i64 (i64 k);
+      let lf := f64.of_i64 (i64 l);
+      let num :=
+        s11 * hf * hf
+          + s22 * kf * kf
+          + s33 * lf * lf
+          + 2.0 * s12 * hf * kf
+          + 2.0 * s23 * kf * lf
+          + 2.0 * s13 * hf * lf;
+      let inv_d2 := num / (v * v);
+      match is_finite inv_d2 ∧ 0.0 < inv_d2 with
+        | true  -> ok (1.0 / math.sqrt inv_d2)
+        | false -> err invalid_input
+    )
+
+// Bragg 2*theta in degrees for interplanar spacing d (A) and wavelength (A).
+let {pub} bragg_two_theta_deg : f64 -> f64 -> result f64 problem :=
+  | d wavelength -> match is_finite d ∧ 0.0 < d ∧ is_finite wavelength ∧ 0.0 < wavelength with
+    | false -> err invalid_input
+    | true  -> (
+      let s := wavelength / (2.0 * d);
+      match 0.0 < s ∧ s ≤ 1.0 with
+        | true  -> ok (2.0 * rad_to_deg (angle.asin s))
+        | false -> err outside_domain
+    )
+
+// Theoretical density in g/cm^3 from unit cell lattice and explicit cell atoms.
+let {pub} density_g_cm3 : ref lattice -> ref (slice cell_atom) -> result f64 problem :=
+  | lat atoms when 1 ≤ slice.len atoms -> match volume lat with
+    | err e -> err e
+    | ok v  -> match sum_cell_mass 0 0.0 atoms with
+      | err e -> err e
+      | ok total_mass -> (
+        let rho := total_mass / (v * (avogadro_na * 1.0e-24));
+        match is_finite rho ∧ 0.0 < rho with
+          | true  -> ok rho
+          | false -> err invalid_input
+      )
+  | _ _ -> err invalid_input
+
+let sum_cell_mass : u32 -> f64 -> ref (slice cell_atom) -> result f64 problem :=
+  | i acc atoms when i < slice.len atoms -> (
+    let a := atoms[i];
+    match is_finite a.occupancy ∧ 0.0 ≤ a.occupancy with
+      | false -> err invalid_input
+      | true  -> match from_z a.z with
+        | err e -> err e
+        | ok el -> sum_cell_mass (i + 1) (acc + el.atomic_weight * a.occupancy) atoms
+  )
+  | _ acc _ -> ok acc

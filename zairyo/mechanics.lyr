@@ -1,0 +1,102 @@
+// zairyo.mechanics: uniaxial tensile conversion (engineering to true stress/strain)
+// and Hollomon strain-hardening power-law fitting (sigma = K * epsilon^n).
+let env.core.(
+  array.(slice, vec),
+  bool.(false, true),
+  effect.(fail, state),
+  failure.(oom),
+  mem.(alloc, arena, mut, ref),
+  num.(f64, u32),
+  result.(err, ok, result),
+)
+let env.package.(
+  constants.(is_finite),
+  problem.(degenerate_fit, invalid_input, length_mismatch, problem, too_few_points),
+  regression.(fit_line, line),
+)
+let env.std.math
+
+let {pub} tensile := (
+  true_strain     : vec f64,
+  true_stress_mpa : vec f64,
+)
+
+let {pub} hollomon_fit := (
+  strength_mpa : f64,
+  exponent     : f64,
+  fit          : line,
+)
+
+let scratch := arena 4294967295
+
+// Uniform deformation, constant specimen volume, before necking.
+let {pub} engineering_to_true :
+  ref (slice f64) -> ref (slice f64) -> result tensile problem / alloc, fail oom :=
+  | strain stress_mpa when slice.len strain = slice.len stress_mpa ∧ 2 ≤ slice.len strain -> (
+    let xs := mut (vec.empty_in scratch ());
+    let ys := mut (vec.empty_in scratch ());
+    match fill_true 0 strain stress_mpa xs ys with
+      | err e -> err e
+      | ok () -> ok (tensile (true_strain := xs, true_stress_mpa := ys))
+  )
+  | strain stress_mpa when slice.len strain < slice.len stress_mpa ∨ slice.len stress_mpa < slice.len strain ->
+    err length_mismatch
+  | _ _ -> err too_few_points
+
+let fill_true :
+  u32 -> ref (slice f64) -> ref (slice f64) -> mut {a} (vec f64) -> mut {b} (vec f64) ->
+    result () problem / alloc, fail oom, state a, state b :=
+  | i strain stress xs ys when i < slice.len strain ∧ i < slice.len stress -> (
+    let e := strain[i];
+    let s := stress[i] * (1.0 + e);
+    match is_finite e ∧ (0.0 - 1.0) < e ∧ is_finite s with
+      | false -> err invalid_input
+      | true  -> (
+        push_f64 (math.log1p e) xs;
+        push_f64 s ys;
+        fill_true (i + 1) strain stress xs ys
+      )
+  )
+  | _ _ _ _ _ -> ok ()
+
+// Fit true stress (MPa) against positive true plastic strain in log-log space.
+let {pub} hollomon :
+  ref (slice f64) -> ref (slice f64) -> result hollomon_fit problem / alloc, fail oom :=
+  | plastic_strain true_stress when slice.len plastic_strain = slice.len true_stress ∧ 2 ≤ slice.len plastic_strain -> (
+    let xs := mut (vec.empty_in scratch ());
+    let ys := mut (vec.empty_in scratch ());
+    match fill_log 0 plastic_strain true_stress xs ys with
+      | err e -> err e
+      | ok () -> match fit_line (vec.view xs) (vec.view ys) with
+        | err e  -> err e
+        | ok fit -> (
+          let k := math.exp fit.intercept;
+          match is_finite k ∧ 0.0 < k with
+            | false -> err degenerate_fit
+            | true  -> ok (hollomon_fit (strength_mpa := k, exponent := fit.slope, fit := fit))
+        )
+  )
+  | plastic_strain true_stress when slice.len plastic_strain < slice.len true_stress ∨ slice.len true_stress < slice.len plastic_strain ->
+    err length_mismatch
+  | _ _ -> err too_few_points
+
+let fill_log :
+  u32 -> ref (slice f64) -> ref (slice f64) -> mut {a} (vec f64) -> mut {b} (vec f64) ->
+    result () problem / alloc, fail oom, state a, state b :=
+  | i xs_in ys_in xs ys when i < slice.len xs_in ∧ i < slice.len ys_in -> (
+    let xv := xs_in[i];
+    let yv := ys_in[i];
+    match is_finite xv ∧ 0.0 < xv ∧ is_finite yv ∧ 0.0 < yv with
+      | false -> err invalid_input
+      | true  -> (
+        push_f64 (math.log xv) xs;
+        push_f64 (math.log yv) ys;
+        fill_log (i + 1) xs_in ys_in xs ys
+      )
+  )
+  | _ _ _ _ _ -> ok ()
+
+let push_f64 : f64 -> mut {r} (vec f64) -> () / alloc, fail oom, state r :=
+  | v xs -> match vec.push v xs with
+    | ok _  -> ()
+    | err _ -> fail (oom ())

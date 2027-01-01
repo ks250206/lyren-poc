@@ -1,0 +1,50 @@
+// zairyo.raman: Raman spectroscopy — Stokes/anti-Stokes ratio thermometry.
+let env.core.(
+  bool.(false, true),
+  num.(f64),
+  result.(err, ok, result),
+)
+let env.package.(
+  constants.(boltzmann_kb, is_finite, planck_h, speed_of_light_c),
+  problem.(invalid_input, outside_domain, problem),
+)
+let env.std.math
+
+let {pub} detector := (
+  | photon_counting
+  | energy
+)
+
+let detector_power : detector -> f64 :=
+  | photon_counting -> 3.0
+  | energy          -> 4.0
+
+// Estimate temperature (K) from response-corrected Stokes and anti-Stokes intensities,
+// Raman shift (cm^-1), excitation laser wavelength (meters), and detector response type.
+let {pub} temperature : f64 -> f64 -> f64 -> f64 -> detector -> result f64 problem :=
+  | shift_cm1 stokes anti_stokes laser_m det -> (
+    let valid :=
+      is_finite laser_m ∧ (0.0 < laser_m)
+        ∧ is_finite shift_cm1 ∧ (0.0 < shift_cm1)
+        ∧ is_finite stokes ∧ (0.0 < stokes)
+        ∧ is_finite anti_stokes ∧ (0.0 < anti_stokes);
+    match valid with
+      | false -> err invalid_input
+      | true  -> temp_from_ratio shift_cm1 stokes anti_stokes (shift_cm1 * 100.0 * laser_m) (detector_power det)
+  )
+
+let temp_from_ratio : f64 -> f64 -> f64 -> f64 -> f64 -> result f64 problem :=
+  | shift_cm1 stokes anti_stokes ratio power when ratio < 1.0 -> (
+    let denom :=
+      math.log stokes - math.log anti_stokes + power * math.log ((1.0 + ratio) / (1.0 - ratio));
+    match 0.0 < denom with
+      | false -> err outside_domain
+      | true  -> (
+        let c2 := planck_h * speed_of_light_c / boltzmann_kb;
+        let t := c2 * 100.0 * shift_cm1 / denom;
+        match is_finite t ∧ 0.0 < t with
+          | true  -> ok t
+          | false -> err invalid_input
+      )
+  )
+  | _ _ _ _ _ -> err outside_domain

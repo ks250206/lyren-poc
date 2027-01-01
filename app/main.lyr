@@ -1,0 +1,69 @@
+// Native CLI showcase for zairyo ported to Lyren.
+let env.core.(
+  array.(array),
+  effect.(fail),
+  failure.(oom),
+  mem.(alloc),
+  num.(f64),
+  result.(err, ok, result),
+  text.(str, string),
+)
+let env.deps.zairyo.(
+  crystal.(cell_atom, cubic, density_g_cm3),
+  optics.(photon_ev),
+  pressure.(ruby2020, ruby_pressure),
+  problem.(describe, problem),
+  raman.(photon_counting, temperature),
+  tem.(electron_wavelength_angstrom),
+  xrd.(cu_ka1, peak, scherrer_nm),
+)
+let env.std.(host.(success), io.(println), math, num.f64)
+
+let round_tenths : f64 -> f64 :=
+  | x -> math.round (x * 10.0) / 10.0
+
+let show_value : str -> str -> result f64 problem -> string / alloc, fail oom :=
+  | label unit res -> match res with
+    | ok v  -> "${label}: ${f64.shown v} ${unit}"
+    | err e -> "${label}: error (${describe e})"
+
+let main :=
+  | () -> (
+    // 1. Zairyo README first calculation: Cu K-alpha-1 Scherrer crystallite size (~35.9 nm).
+    let pk := peak (two_theta_deg := 30.0, fwhm_deg := 0.25, instrument_deg := 0.10);
+    let rad := cu_ka1 ();
+    match scherrer_nm pk rad with
+      | ok nm -> println "XRD Scherrer crystallite size: ${f64.shown (round_tenths nm)} nm (${f64.shown nm} nm)"
+      | err e -> println "XRD error: ${describe e}";
+
+    // 2. Rock-salt NaCl (Fm-3m, a = 5.6402 A, 4 Na + 4 Cl per conventional cell).
+    match cubic 5.6402 with
+      | ok lat -> (
+        let atoms : array cell_atom 8 := [
+          cell_atom (z := 11, occupancy := 1.0),
+          cell_atom (z := 11, occupancy := 1.0),
+          cell_atom (z := 11, occupancy := 1.0),
+          cell_atom (z := 11, occupancy := 1.0),
+          cell_atom (z := 17, occupancy := 1.0),
+          cell_atom (z := 17, occupancy := 1.0),
+          cell_atom (z := 17, occupancy := 1.0),
+          cell_atom (z := 17, occupancy := 1.0),
+        ];
+        println (show_value "NaCl theoretical density" "g/cm^3" (density_g_cm3 lat atoms[0..8]))
+      )
+      | err e -> println "Crystal error: ${describe e}";
+
+    // 3. Photon energy at 500 nm.
+    println (show_value "Photon energy (500 nm)" "eV" (photon_ev 500.0e-9));
+
+    // 4. Relativistic TEM electron wavelength at 200 kV.
+    println (show_value "TEM electron wavelength (200 kV)" "A" (electron_wavelength_angstrom 200.0));
+
+    // 5. Raman Stokes/anti-Stokes thermometry (Si 520 cm^-1, 532 nm laser).
+    println (show_value "Raman temperature (Si 520 cm^-1)" "K" (temperature 520.0 10.0 1.0 532.0e-9 photon_counting));
+
+    // 6. Ruby R1 pressure gauge (Shen 2020 scale, 697.8 nm vs 694.25 nm).
+    println (show_value "Ruby R1 pressure (697.8 nm)" "GPa" (ruby_pressure ruby2020 697.8 694.25));
+
+    success
+  )
